@@ -30,8 +30,24 @@
 
 
 {% if section == 'materials' %}
-<section class="panel course-section" id="materials"><header><div><h2>{{ t('教材') }}</h2></div></header>
-{% for material in data.get('materials',[]) %}<article class="row resource-row"><div><strong>{{ material.get('title') }}</strong><small>{{ material.get('section_title') or t('未分類') }} · {{ material.get('kind') or t('教材') }} · {{ 'eLearn' if material.get('platform') == 'elearn' else 'eeclass' }}</small></div>{% if material.get('external_url') %}<button class="secondary" data-action="open-platform" data-platform="{{ material.get('platform') }}" data-target-url="{{ material.get('external_url') }}">{{ t('開啟／下載') }}</button>{% endif %}</article>{% else %}<div class="empty compact"><p>{{ t('目前沒有已同步的教材。') }}</p></div>{% endfor %}
+{% set materials_list = data.get('materials',[]) %}
+{% set has_downloadable_materials = materials_list|selectattr('external_url')|list|length > 0 %}
+<section class="panel course-section" id="materials" data-course-id="{{ data.get('id') }}">
+<header class="materials-header">
+  <div><h2>{{ t('教材') }}</h2></div>
+  {% if has_downloadable_materials %}
+  <div class="materials-actions">
+    <button type="button" class="secondary" data-material-action="enter-select">{{ t('選取') }}</button>
+    <div class="materials-select-toolbar" data-material-toolbar hidden>
+      <span class="material-select-count" data-material-count></span>
+      <button type="button" class="secondary" data-material-action="toggle-all">{{ t('全選') }}</button>
+      <button type="button" data-material-action="download-selected" disabled>{{ t('下載已選教材') }}</button>
+      <button type="button" class="secondary" data-material-action="exit-select">{{ t('取消') }}</button>
+    </div>
+  </div>
+  {% endif %}
+</header>
+{% for material in materials_list %}<article class="row resource-row"{% if material.get('external_url') %} data-material-id="{{ material.get('id') }}"{% endif %}><div class="resource-main">{% if material.get('external_url') %}<input type="checkbox" class="material-checkbox" aria-label="{{ material.get('title') }}" tabindex="-1">{% endif %}<div><strong>{{ material.get('title') }}</strong><small>{{ material.get('section_title') or t('未分類') }} · {{ material.get('kind') or t('教材') }} · {{ 'eLearn' if material.get('platform') == 'elearn' else 'eeclass' }}</small></div></div>{% if material.get('external_url') %}<button class="secondary resource-open-btn" data-action="open-platform" data-platform="{{ material.get('platform') }}" data-target-url="{{ material.get('external_url') }}">{{ t('開啟／下載') }}</button>{% endif %}</article>{% else %}<div class="empty compact"><p>{{ t('目前沒有已同步的教材。') }}</p></div>{% endfor %}
 </section>
 {% endif %}
 

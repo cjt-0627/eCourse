@@ -8,4 +8,25 @@
   <p class="fine manual-sync"><button class="link" data-action="sync">{{ t('立即同步') }}</button></p>
   </article>
 </section>
+<section class="panel danger-panel">
+  <div class="row">
+    <div>
+      <h2>{{ t('刪除帳號') }}</h2>
+      <p class="fine">{{ t('刪除此帳號與資料庫中所有相關資料（包含校務帳密、平台登入狀態、課程、教材、作業、成績、公告與手動事件）。此操作無法復原。') }}</p>
+    </div>
+    <button type="button" class="danger" data-action="open-delete-account">{{ t('刪除帳號') }}</button>
+  </div>
+</section>
+<dialog id="delete-account-dialog" aria-labelledby="delete-account-title">
+  <header>
+    <h2 id="delete-account-title">{{ t('確定要刪除帳號？') }}</h2>
+    <button type="button" class="secondary" data-close>{{ t('取消') }}</button>
+  </header>
+  <p>{{ t('刪除後會立即清除這個帳號在資料庫中的所有資料，包含已保存的校務帳密、登入狀態、所有課程、教材、作業、成績、公告與手動事件，且無法復原。') }}</p>
+  <label class="check danger-confirm"><input type="checkbox" id="delete-account-confirm"><span>{{ t('我了解這項操作無法復原，確定要刪除帳號與所有資料。') }}</span></label>
+  <footer>
+    <button type="button" class="secondary" data-close>{{ t('取消') }}</button>
+    <button type="button" class="danger" id="confirm-delete-account" data-action="confirm-delete-account" disabled>{{ t('確認刪除帳號') }}</button>
+  </footer>
+</dialog>
 {% endblock %}

@@ -48,6 +48,10 @@ class RateLimited(Exception):
     pass
 
 
+class FileTooLarge(Exception):
+    pass
+
+
 _semaphores: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
 _locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict]" = weakref.WeakKeyDictionary()
 _page_cache: dict[tuple[str, str], tuple[float, str, str]] = {}
@@ -192,6 +196,49 @@ class EeclassHttp:
         if has_official_login_link(html):
             raise SessionExpired
         return html, str(final)
+
+    async def get_resource(self, url: str, *, max_bytes: int = 100 * 1024 * 1024) -> tuple[bytes, str, str, str]:
+        """Download a resource or HTML page on eeclass, enforcing host and size limits.
+
+        Returns ``(content_bytes, content_type, content_disposition, final_url)``.
+        """
+        self.check_url(url)
+        async with _semaphore():
+            try:
+                async with self._client.stream("GET", url) as response:
+                    final = response.url
+                    if final.host == SSO_HOST or "/service/oauth" in final.path.lower():
+                        raise SessionExpired
+                    if final.host not in ALLOWED_HOSTS or final.host != EECLASS_HOST:
+                        raise NeedsBrowser
+                    if response.status_code == 429:
+                        raise RateLimited
+                    if response.status_code != 200:
+                        raise NeedsBrowser
+                    content_length = response.headers.get("content-length")
+                    if content_length and content_length.isdigit() and int(content_length) > max_bytes:
+                        raise FileTooLarge
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in response.aiter_bytes():
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise FileTooLarge
+                        chunks.append(chunk)
+                    content = b"".join(chunks)
+                    content_type = response.headers.get("content-type", "")
+                    disposition = response.headers.get("content-disposition", "")
+            except httpx.TimeoutException as exc:
+                raise UpstreamTimeout from exc
+            except httpx.HTTPError as exc:
+                raise NeedsBrowser from exc
+        if "text/html" in content_type.lower():
+            html = content.decode("utf-8", errors="replace")
+            if is_challenge_page(html):
+                raise NeedsBrowser
+            if has_official_login_link(html):
+                raise SessionExpired
+        return content, content_type, disposition, str(final)
 
     async def get_cached_text(self, url: str) -> tuple[str, str]:
         """Like ``get_text`` but shares one recent copy among concurrent callers.

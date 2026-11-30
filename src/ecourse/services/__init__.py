@@ -6,7 +6,7 @@ from dataclasses import asdict, is_dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from ecourse.db import Database
@@ -113,6 +113,20 @@ class Service:
             if owner.tutorial_completed_at is None:
                 owner.tutorial_completed_at = self.clock()
         return {"tutorial_completed": True}
+
+    def delete_account(self, owner_id: str) -> dict:
+        """Permanently delete an owner and all database records belonging to them."""
+        with self.db.session() as session:
+            owner = session.get(m.Owner, owner_id)
+            if owner is None:
+                raise NotFoundError("找不到使用者。")
+            # AuditEvent uses ON DELETE SET NULL; remove this owner's audit rows explicitly
+            # so no account-related records remain in the database.
+            session.execute(delete(m.AuditEvent).where(m.AuditEvent.owner_id == owner_id))
+            # All other owner-scoped tables declare ON DELETE CASCADE (enforced on Postgres
+            # and on SQLite via PRAGMA foreign_keys=ON).
+            session.execute(delete(m.Owner).where(m.Owner.id == owner_id))
+        return {"deleted": True}
 
     @staticmethod
     def _parse_progress(job) -> dict:
