@@ -11,7 +11,10 @@ const englishMessages = {
   "同步正在等待驗證碼，請到連接設定完成驗證。": "Sync is waiting for a verification code. Complete verification in Connection settings.", "前往連接設定": "Open Connection settings",
   "同步未完成，請查看系統狀態。": "Sync did not complete. Check System status.", "同步部分完成，部分資料未能更新。": "Sync partially completed; some data could not be updated.", "同步完成。": "Sync complete.",
   "新增手動事件": "Add manual event", "編輯手動事件": "Edit manual event",
-  "帳密已更新，正在重新連接平台。": "Credentials updated. Reconnecting platforms."
+  "帳密已更新，正在重新連接平台。": "Credentials updated. Reconnecting platforms.",
+  "全選": "Select all", "取消全選": "Deselect all", "下載已選教材": "Download selected",
+  "準備下載教材…": "Preparing materials…",
+  "教材下載逾時，請稍後再試。": "Material download timed out. Please try again."
 };
 const tr = message => locale === "en" ? (englishMessages[message] || message) : message;
 const pendingWrites = new Set();
@@ -402,6 +405,11 @@ document.querySelectorAll("[data-dialog]").forEach(button => button.addEventList
   dialog.showModal();
 }));
 document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => button.closest("dialog").close()));
+const deleteAccountConfirm = document.querySelector("#delete-account-confirm");
+const confirmDeleteAccountButton = document.querySelector("#confirm-delete-account");
+deleteAccountConfirm?.addEventListener("change", () => {
+  if (confirmDeleteAccountButton) confirmDeleteAccountButton.disabled = !deleteAccountConfirm.checked;
+});
 
 function taipeiInput(iso) {
   if (!iso) return "";
@@ -425,6 +433,15 @@ document.addEventListener("click", async event => {
     document.querySelector("#event-dialog").showModal();
     return;
   }
+  if (action === "open-delete-account") {
+    const dialog = document.querySelector("#delete-account-dialog");
+    const confirmBox = document.querySelector("#delete-account-confirm");
+    const confirmButton = document.querySelector("#confirm-delete-account");
+    if (confirmBox) confirmBox.checked = false;
+    if (confirmButton) confirmButton.disabled = true;
+    dialog?.showModal();
+    return;
+  }
   button.disabled = true;
   try {
     if (action === "logout") { await api("/api/v1/auth/logout", {method: "POST", body: "{}"}); location.href = "/login"; }
@@ -443,6 +460,10 @@ document.addEventListener("click", async event => {
     } else if (action === "course-selection") { await api(`/api/v1/courses/${encodeURIComponent(button.dataset.course)}/selection`, {method: "PUT", body: JSON.stringify({source_id: button.dataset.source, selection_state: button.dataset.state, expected_version: Number(button.dataset.version)})}); location.assign(`/courses/${encodeURIComponent(button.dataset.course)}`); }
     else if (action === "delete-event" && confirm("確定刪除這個手動事件？")) { await api(`/api/v1/manual-events/${encodeURIComponent(button.dataset.id)}`, {method: "DELETE"}); location.reload(); }
     else if (action === "disconnect" && confirm(`確定解除 ${button.dataset.platform} 連接？`)) { await api(`/api/v1/connections/${button.dataset.platform}`, {method: "DELETE"}); location.reload(); }
+    else if (action === "confirm-delete-account") {
+      await api("/api/v1/auth/account", {method: "DELETE"});
+      location.href = "/login";
+    }
   } catch (error) { notice(error.message, true); }
   finally { button.disabled = false; }
 });
@@ -635,4 +656,204 @@ if (courseGrid) {
   courseGrid.addEventListener('contextmenu', event => { if (press || drag) event.preventDefault(); });
   courseGrid.addEventListener('dragstart', event => event.preventDefault());
   courseGrid.addEventListener('click', event => { if (suppressClick) { event.preventDefault(); event.stopPropagation(); } }, true);
+}
+
+const materialsPanel = document.querySelector("#materials[data-course-id]");
+if (materialsPanel) {
+  const courseId = materialsPanel.dataset.courseId;
+  const enterButton = materialsPanel.querySelector('[data-material-action="enter-select"]');
+  const toolbar = materialsPanel.querySelector("[data-material-toolbar]");
+  const countLabel = materialsPanel.querySelector("[data-material-count]");
+  const toggleAllButton = materialsPanel.querySelector('[data-material-action="toggle-all"]');
+  const downloadButton = materialsPanel.querySelector('[data-material-action="download-selected"]');
+  const exitButton = materialsPanel.querySelector('[data-material-action="exit-select"]');
+  const rows = [...materialsPanel.querySelectorAll(".resource-row[data-material-id]")];
+
+  const selected = new Set();
+  let selecting = false;
+  let downloading = false;
+  let anchorIndex = null;
+
+  const formatCount = n => locale === "en" ? `${n} selected` : `已選取 ${n} 項`;
+  const formatProgress = (done, total) => locale === "en" ? `Downloading (${done}/${total})…` : `正在打包教材 (${done}/${total})…`;
+  const formatSuccess = (downloaded, skipped) => {
+    if (locale === "en") {
+      return skipped > 0
+        ? `Started downloading ${downloaded} materials (${skipped} could not be downloaded directly; details included).`
+        : `Started downloading ${downloaded} material${downloaded === 1 ? "" : "s"}.`;
+    }
+    return skipped > 0
+      ? `已開始下載 ${downloaded} 份教材，另有 ${skipped} 份無法直接下載（已附說明）。`
+      : `已開始下載 ${downloaded} 份教材。`;
+  };
+
+  function syncSelectionUI() {
+    rows.forEach((row, index) => {
+      const isSelected = selected.has(index);
+      row.classList.toggle("selected", selecting && isSelected);
+      row.setAttribute("aria-selected", selecting && isSelected ? "true" : "false");
+      const checkbox = row.querySelector(".material-checkbox");
+      if (checkbox) {
+        checkbox.checked = isSelected;
+        checkbox.tabIndex = selecting ? 0 : -1;
+      }
+    });
+    const count = selected.size;
+    if (countLabel) countLabel.textContent = formatCount(count);
+    if (toggleAllButton) {
+      const allSelected = rows.length > 0 && count === rows.length;
+      toggleAllButton.textContent = tr(allSelected ? "取消全選" : "全選");
+    }
+    if (downloadButton && !downloading) {
+      downloadButton.disabled = count === 0;
+      downloadButton.textContent = tr("下載已選教材");
+    }
+  }
+
+  function enterSelectMode() {
+    if (!rows.length) return;
+    selecting = true;
+    selected.clear();
+    anchorIndex = null;
+    materialsPanel.classList.add("selecting");
+    if (enterButton) enterButton.hidden = true;
+    if (toolbar) toolbar.hidden = false;
+    syncSelectionUI();
+  }
+
+  function exitSelectMode() {
+    if (downloading) return;
+    selecting = false;
+    selected.clear();
+    anchorIndex = null;
+    materialsPanel.classList.remove("selecting");
+    if (enterButton) enterButton.hidden = false;
+    if (toolbar) toolbar.hidden = true;
+    syncSelectionUI();
+  }
+
+  function selectRange(fromIndex, toIndex, additive) {
+    if (!additive) selected.clear();
+    const start = Math.min(fromIndex, toIndex);
+    const end = Math.max(fromIndex, toIndex);
+    for (let i = start; i <= end; i += 1) selected.add(i);
+  }
+
+  function handleRowSelection(index, event, fromCheckbox) {
+    if (!selecting || downloading) return;
+    const isMeta = event.metaKey || event.ctrlKey;
+    if (event.shiftKey && anchorIndex !== null) {
+      selectRange(anchorIndex, index, isMeta);
+    } else if (isMeta || fromCheckbox) {
+      if (selected.has(index)) selected.delete(index);
+      else selected.add(index);
+      anchorIndex = index;
+    } else {
+      selected.clear();
+      selected.add(index);
+      anchorIndex = index;
+    }
+    syncSelectionUI();
+  }
+
+  enterButton?.addEventListener("click", enterSelectMode);
+  exitButton?.addEventListener("click", exitSelectMode);
+
+  toggleAllButton?.addEventListener("click", () => {
+    if (!selecting || downloading) return;
+    if (selected.size === rows.length) {
+      selected.clear();
+      anchorIndex = null;
+    } else {
+      rows.forEach((_, index) => selected.add(index));
+      anchorIndex = rows.length ? 0 : null;
+    }
+    syncSelectionUI();
+  });
+
+  rows.forEach((row, index) => {
+    const checkbox = row.querySelector(".material-checkbox");
+    checkbox?.addEventListener("click", event => {
+      event.stopPropagation();
+      // Keep native checkbox toggle synchronized with our selection state.
+      event.preventDefault();
+      handleRowSelection(index, event, true);
+    });
+    row.addEventListener("click", event => {
+      if (!selecting || downloading) return;
+      if (event.target.closest("button, a, .material-checkbox")) return;
+      handleRowSelection(index, event, false);
+    });
+  });
+
+  document.addEventListener("keydown", event => {
+    if (!selecting || downloading) return;
+    const tag = (event.target?.tagName || "").toLowerCase();
+    if (tag === "input" && !event.target.classList.contains("material-checkbox")) return;
+    if (tag === "textarea" || tag === "select") return;
+    if (event.key === "Escape") {
+      exitSelectMode();
+    } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      rows.forEach((_, index) => selected.add(index));
+      anchorIndex = rows.length ? 0 : null;
+      syncSelectionUI();
+    }
+  });
+
+  downloadButton?.addEventListener("click", async () => {
+    if (!selecting || downloading || selected.size === 0) return;
+    const materialIds = [...selected]
+      .sort((a, b) => a - b)
+      .map(index => rows[index].dataset.materialId)
+      .filter(Boolean);
+    if (!materialIds.length) return;
+
+    downloading = true;
+    downloadButton.disabled = true;
+    if (toggleAllButton) toggleAllButton.disabled = true;
+    if (exitButton) exitButton.disabled = true;
+    downloadButton.textContent = tr("準備下載教材…");
+    notice("準備下載教材…");
+
+    try {
+      let job = await api(`/api/v1/courses/${encodeURIComponent(courseId)}/materials/download`, {
+        method: "POST",
+        body: JSON.stringify({material_ids: materialIds}),
+      });
+      for (let attempt = 0; attempt < 360; attempt += 1) {
+        if (job.status === "succeeded" || job.status === "failed") break;
+        const progressText = formatProgress(job.completed || 0, job.total || materialIds.length);
+        downloadButton.textContent = progressText;
+        notice(progressText);
+        await delay(500);
+        job = await api(`/api/v1/downloads/${encodeURIComponent(job.id)}`);
+      }
+      if (job.status === "succeeded" && job.download_url) {
+        const link = document.createElement("a");
+        link.href = job.download_url;
+        link.download = job.filename || "";
+        link.hidden = true;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        notice(formatSuccess(job.downloaded_count || 0, (job.skipped || []).length));
+        downloading = false;
+        exitSelectMode();
+        return;
+      }
+      if (job.status === "failed") {
+        notice(job.error_message || "下載失敗，請稍後再試。", true);
+      } else {
+        notice("教材下載逾時，請稍後再試。", true);
+      }
+    } catch (error) {
+      notice(error.message, true);
+    } finally {
+      downloading = false;
+      if (toggleAllButton) toggleAllButton.disabled = false;
+      if (exitButton) exitButton.disabled = false;
+      syncSelectionUI();
+    }
+  });
 }

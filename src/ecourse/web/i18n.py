@@ -104,6 +104,13 @@ EN = {
     "使用已登入狀態開啟平台": "Open platform with signed-in session", "前往原平台": "Open original platform", "課程來源": "Course sources", "來源": "Source", "使用此來源": "Use this source", "不使用": "Do not use",
     "至": "to", "項課務與事件 · 產生於": "coursework items and events · generated at", "事件": "Event", "這段期間沒有課務項目。": "No coursework items in this period.", "找不到摘要": "Digest not found", "摘要可能已超過保留期限，或不屬於目前的擁有者。": "The digest may have expired or may not belong to the current owner.",
     "節次": "Periods", "老師": "Teacher", "課號": "Course no.",
+    "選取": "Select", "全選": "Select all", "取消全選": "Deselect all", "下載已選教材": "Download selected",
+    "刪除帳號": "Delete account",
+    "刪除此帳號與資料庫中所有相關資料（包含校務帳密、平台登入狀態、課程、教材、作業、成績、公告與手動事件）。此操作無法復原。": "Delete this account and all associated data from the database (including school credentials, sessions, courses, materials, assignments, grades, announcements, and manual events). This cannot be undone.",
+    "確定要刪除帳號？": "Delete your account?",
+    "刪除後會立即清除這個帳號在資料庫中的所有資料，包含已保存的校務帳密、登入狀態、所有課程、教材、作業、成績、公告與手動事件，且無法復原。": "This will immediately remove all data associated with this account from the database, including saved school credentials, sessions, courses, materials, assignments, grades, announcements, and manual events. This action cannot be undone.",
+    "我了解這項操作無法復原，確定要刪除帳號與所有資料。": "I understand this cannot be undone and want to delete my account and all data.",
+    "確認刪除帳號": "Confirm delete account",
 }
 
 

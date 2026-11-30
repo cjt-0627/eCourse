@@ -3,6 +3,36 @@
 a { color: var(--green); text-decoration-thickness: .08em; text-underline-offset: .16em; }
 .row > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 .todo.targeted { outline: 2px solid var(--accent, var(--green)); outline-offset: .2rem; border-radius: .7rem; }
+.materials-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+.materials-actions, .materials-select-toolbar { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.materials-select-toolbar[hidden] { display: none; }
+.material-select-count { color: var(--muted); font-size: .85rem; margin-right: .25rem; }
+.resource-main { display: flex; align-items: center; gap: .75rem; min-width: 0; flex: 1; }
+.resource-main > div { min-width: 0; overflow-wrap: anywhere; }
+.material-checkbox { display: none; width: 1.05rem; height: 1.05rem; flex: none; margin: 0; cursor: pointer; }
+#materials.selecting .material-checkbox { display: inline-block; }
+#materials.selecting .resource-open-btn { display: none; }
+#materials.selecting .resource-row[data-material-id] {
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  border-radius: 10px;
+  padding-inline: .65rem;
+  margin-inline: -.65rem;
+  transition: background-color .12s ease;
+}
+#materials.selecting .resource-row[data-material-id]:hover { background: var(--soft); }
+#materials.selecting .resource-row.selected {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  box-shadow: inset 3px 0 0 var(--green);
+}
+.danger-panel { margin-top: 1.25rem; border-color: color-mix(in srgb, var(--error) 35%, var(--line)); }
+.danger-panel h2 { margin-top: 0; color: var(--error); }
+.danger-panel .row { border-top: 0; padding: 0; }
+.danger-panel .fine { margin: .35rem 0 0; }
+button.danger { background: var(--error); border-color: var(--error); color: #fff; flex: none; }
+button.danger:disabled { opacity: .45; cursor: not-allowed; }
+.danger-confirm { gap: .6rem; margin: 1rem 0 1.25rem; font-weight: 450; }
 @media (max-width: 420px) {
   .row { flex-wrap: wrap; }
   .row > .actions { width: 100%; justify-content: flex-start; }

@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pydantic import BaseModel, Field
@@ -30,6 +30,7 @@ from ecourse.config import Settings
 from ecourse.course_catalog import CourseCatalog
 from ecourse.db import Database
 from ecourse.db.models import AppSession, Owner, PlatformConnection, ScheduleState, SyncJob
+from ecourse.downloads import MaterialDownloadManager
 from ecourse.platforms import BRAVE_EXTENSION_ID
 from ecourse.services import Service, ServiceError
 from ecourse.web.i18n import localized_course_name, normalize_locale, translator
@@ -118,6 +119,10 @@ class SetupBody(BaseModel):
 class CredentialsBody(BaseModel):
     account: str = Field(min_length=1, max_length=200)
     password: str = Field(min_length=1, max_length=1024)
+
+
+class MaterialDownloadBody(BaseModel):
+    material_ids: list[str] = Field(min_length=1, max_length=50)
 
 
 class ConnectBody(BaseModel):
@@ -271,6 +276,7 @@ def create_app(settings=None) -> FastAPI:
     app.state.course_catalog = CourseCatalog(Path(settings.data_dir) / "nthu_course_catalog.json")
     app.state.login_limiter = SlidingLimiter(8, 300)
     app.state.browser_handoffs = {}
+    app.state.downloads = MaterialDownloadManager(db, settings.secret_dir, Path(settings.runtime_dir) / "downloads")
     templates = Environment(loader=FileSystemLoader(ROOT / "templates"), autoescape=select_autoescape(["html", "xml"]))
     templates.filters["taipei"] = _taipei
     templates.filters["exp_progress"] = _exp_progress
@@ -454,6 +460,18 @@ def create_app(settings=None) -> FastAPI:
         response.delete_cookie(SESSION_COOKIE, path="/")
         return response
 
+    @app.delete("/api/v1/auth/account")
+    def delete_account(request: Request, auth=Depends(require_write)):
+        owner_id = auth[0].id
+        result = service.delete_account(owner_id)
+        app.state.downloads.purge_owner(owner_id)
+        for token in [k for k, v in app.state.browser_handoffs.items() if v.get("owner_id") == owner_id]:
+            app.state.browser_handoffs.pop(token, None)
+        response = _data(request, result)
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        response.delete_cookie(COURSE_ORDER_COOKIE, path="/")
+        return response
+
     @app.get("/api/v1/auth/me")
     def me(request: Request, auth=Depends(current)):
         return _data(request, {"id": str(auth[0].id), "login_name": auth[0].login_name, "timezone": auth[0].timezone, "locale": normalize_locale(auth[0].locale), "csrf_token": auth[1].csrf_token})
@@ -488,6 +506,36 @@ def create_app(settings=None) -> FastAPI:
     @app.get("/api/v1/courses/{course_id}/materials")
     def course_materials(course_id: str, request: Request, user=Depends(owner)):
         return _data(request, service.list_course_materials(user.id, course_id))
+
+    @app.post("/api/v1/courses/{course_id}/materials/download")
+    async def download_course_materials(course_id: str, body: MaterialDownloadBody, request: Request, auth=Depends(require_write)):
+        try:
+            job = app.state.downloads.start_job(auth[0].id, course_id, body.material_ids)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return _data(request, job.to_dict(), 202)
+
+    @app.get("/api/v1/downloads/{job_id}")
+    def download_status(job_id: str, request: Request, user=Depends(owner)):
+        job = app.state.downloads.get_job(user.id, job_id)
+        if not job:
+            raise HTTPException(404, "找不到下載工作。")
+        return _data(request, job.to_dict())
+
+    @app.get("/api/v1/downloads/{job_id}/file")
+    def download_file(job_id: str, request: Request, user=Depends(owner)):
+        job = app.state.downloads.get_job(user.id, job_id)
+        if not job or job.status != "succeeded" or not job.file_path or not job.file_path.exists():
+            raise HTTPException(404, "下載檔案不存在或已過期。")
+        filename = job.filename or "materials.zip"
+        ascii_fallback = "".join(ch if 32 <= ord(ch) < 127 and ch not in {'"', "\\"} else "_" for ch in filename) or "materials"
+        headers = {
+            "Content-Disposition": f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{quote(filename)}',
+            "Cache-Control": "no-store",
+        }
+        return FileResponse(path=job.file_path, media_type=job.media_type, headers=headers)
 
     @app.put("/api/v1/courses/{course_id}/selection")
     def course_selection(course_id: str, body: CourseSelectionBody, request: Request, auth=Depends(require_write)):

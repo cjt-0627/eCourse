@@ -49,6 +49,10 @@ class UpstreamTimeout(Exception):
     pass
 
 
+class FileTooLarge(Exception):
+    pass
+
+
 _semaphores: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
 
 
@@ -302,6 +306,65 @@ class ElearnHttp:
         if _is_session_expired_page(html, final):
             raise SessionExpired
         return html, final
+
+    async def _stream_once(self, url: str, *, max_bytes: int) -> tuple[bytes, str, str, str]:
+        async with _semaphore():
+            try:
+                async with self._client.stream("GET", url) as response:
+                    final = str(response.url)
+                    final_parsed = urlparse(final)
+                    if final_parsed.hostname == SSO_HOST or "/login/" in final_parsed.path:
+                        raise SessionExpired
+                    if final_parsed.hostname not in ALLOWED_HOSTS or final_parsed.hostname != ELEARN_HOST:
+                        raise NeedsBrowser
+                    if response.status_code != 200:
+                        raise NeedsBrowser
+                    content_length = response.headers.get("content-length")
+                    if content_length and content_length.isdigit() and int(content_length) > max_bytes:
+                        raise FileTooLarge
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in response.aiter_bytes():
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise FileTooLarge
+                        chunks.append(chunk)
+                    return (
+                        b"".join(chunks),
+                        response.headers.get("content-type", ""),
+                        response.headers.get("content-disposition", ""),
+                        final,
+                    )
+            except httpx.TimeoutException as exc:
+                raise UpstreamTimeout from exc
+            except httpx.HTTPError as exc:
+                raise NeedsBrowser from exc
+
+    async def get_resource(self, url: str, *, max_bytes: int = 100 * 1024 * 1024) -> tuple[bytes, str, str, str]:
+        """Download a resource or HTML page on eLearn, solving F5 challenges if needed.
+
+        Returns ``(content_bytes, content_type, content_disposition, final_url)``.
+        """
+        self.check_url(url)
+        epoch = self._challenge_epoch
+        content, content_type, disposition, final = await self._stream_once(url, max_bytes=max_bytes)
+        if "text/html" in content_type.lower():
+            html = content.decode("utf-8", errors="replace")
+            if is_challenge_page(html):
+                async with self._challenge_lock:
+                    if self._challenge_epoch == epoch:
+                        await self._solve_challenge(f"https://{ELEARN_HOST}/my/", html)
+                        self._challenge_epoch += 1
+                content, content_type, disposition, final = await self._stream_once(url, max_bytes=max_bytes)
+                if "text/html" in content_type.lower():
+                    html = content.decode("utf-8", errors="replace")
+                    if is_challenge_page(html):
+                        raise NeedsBrowser
+                    if _is_session_expired_page(html, final):
+                        raise SessionExpired
+            elif _is_session_expired_page(html, final):
+                raise SessionExpired
+        return content, content_type, disposition, final
 
     async def _solve_challenge(self, url: str, challenge_html: str) -> tuple[str, str]:
         """Solve the F5 BIG-IP challenge and return the real page HTML and final URL."""
