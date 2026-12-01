@@ -26,7 +26,8 @@ class OAuthCaptchaSolver:
     async def _page_for_inference(self):
         if self._page is not None:
             return self._page
-        context = await self.browser.new_context()
+        factory = getattr(self.browser, "new_internal_context", self.browser.new_context)
+        context = await factory()
         page = await context.new_page()
         assets = files(__package__) / "assets"
         try:

@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
 
+from bs4 import BeautifulSoup
 from playwright.async_api import Browser, Error as PlaywrightError, Page, TimeoutError as PlaywrightTimeoutError
 
 from ecourse.parsing.dates import is_current_nthu_course_code, parse_nthu_date
@@ -48,6 +49,62 @@ class ElearnAdapter(NthuSsoMixin):
     async def close(self) -> None:
         await self._http_pool.close()
         await super().close()
+
+    async def verify_session(self, storage_state: dict[str, Any]) -> SessionVerification:
+        http = self._http(storage_state)
+        if http is not None:
+            try:
+                html, final_url = await http.get_text(self.protected_url)
+                return self._verify_html(html, final_url, storage_state)
+            except SessionExpired:
+                return SessionVerification(AdapterStatus.SESSION_EXPIRED, error_code="session_expired")
+            except UpstreamTimeout:
+                return SessionVerification(AdapterStatus.UPSTREAM_TIMEOUT, error_code="upstream_timeout")
+            except NeedsBrowser:
+                pass
+            finally:
+                await http.aclose()
+        return await super().verify_session(storage_state)
+
+    @staticmethod
+    def _verify_html(html: str, final_url: str, storage_state: dict[str, Any]) -> SessionVerification:
+        parsed = urlparse(final_url)
+        if parsed.hostname != "elearn.nthu.edu.tw" or not parsed.path.startswith("/my/"):
+            return SessionVerification(AdapterStatus.PARSER_CHANGED, error_code="protected_page_not_reached")
+        soup = BeautifulSoup(html, "html.parser")
+        if soup.select_one("body.notloggedin") is not None:
+            return SessionVerification(AdapterStatus.SESSION_EXPIRED, error_code="session_expired")
+        candidates: list[object] = []
+        for anchor in soup.select(
+            "[data-region='user-menu'] a[href*='/user/profile.php?id='], "
+            ".usermenu a[href*='/user/profile.php?id='], "
+            "#user-menu-toggle[href*='/user/profile.php?id=']"
+        ):
+            href = str(anchor.get("href") or "")
+            match = re.search(r"[?&]id=(\d+)(?:&|$)", href)
+            if match:
+                candidates.append(match.group(1))
+        for node in soup.select(
+            "body[data-userid], [data-region='user-menu'][data-userid], #user-menu-toggle[data-userid]"
+        ):
+            candidates.append(node.get("data-userid"))
+        cfg_match = re.search(r'"userid"\s*:\s*"?(\d+)"?', html)
+        if cfg_match:
+            candidates.append(cfg_match.group(1))
+        remote_user_id = _unique_moodle_userid(candidates)
+        if remote_user_id is None:
+            if any(_unique_moodle_userid([candidate]) is not None for candidate in candidates):
+                return SessionVerification(AdapterStatus.PARSER_CHANGED, error_code="identity_not_verified")
+            return SessionVerification(
+                AdapterStatus.CONNECTED, None,
+                "受保護 eLearn /my/ 頁面已透過 HTTP 驗證",
+                storage_state=storage_state,
+            )
+        return SessionVerification(
+            AdapterStatus.CONNECTED, remote_user_id,
+            "受保護儀表板已透過 HTTP 驗證 Moodle 認證狀態與穩定 user ID",
+            storage_state=storage_state,
+        )
 
     async def _verify_page(self, page: Page) -> SessionVerification:
         if urlparse(page.url).hostname != "elearn.nthu.edu.tw" or "/my/" not in urlparse(page.url).path:
