@@ -55,6 +55,53 @@ class EeclassAdapter(NthuSsoMixin):
         await self._http_pool.close()
         await super().close()
 
+    async def verify_session(self, storage_state: dict[str, Any]) -> SessionVerification:
+        http = self._http(storage_state)
+        if http is not None:
+            try:
+                html, final_url = await http.get_text(self.protected_url)
+                return self._verify_html(html, final_url, storage_state)
+            except SessionExpired:
+                return SessionVerification(AdapterStatus.SESSION_EXPIRED, error_code="session_expired")
+            except UpstreamTimeout:
+                return SessionVerification(AdapterStatus.UPSTREAM_TIMEOUT, error_code="upstream_timeout")
+            except RateLimited:
+                return SessionVerification(AdapterStatus.UPSTREAM_UNAVAILABLE, error_code="rate_limited")
+            except NeedsBrowser:
+                pass
+            finally:
+                await http.aclose()
+        return await super().verify_session(storage_state)
+
+    @staticmethod
+    def _verify_html(html: str, final_url: str, storage_state: dict[str, Any]) -> SessionVerification:
+        parsed = urlparse(final_url)
+        if parsed.hostname != "eeclass.nthu.edu.tw" or not parsed.path.startswith("/dashboard"):
+            return SessionVerification(AdapterStatus.PARSER_CHANGED, error_code="protected_page_not_reached")
+        soup = BeautifulSoup(html, "html.parser")
+        logout = soup.select("a[href*='logout'], [data-action='logout']")
+        identity_links = soup.select("a[href*='/user/'], a[href*='/profile/'], [data-user-id]")
+        if not logout or not identity_links:
+            return SessionVerification(
+                AdapterStatus.CONNECTED, None,
+                "受保護 eeclass dashboard 已透過 HTTP 驗證",
+                storage_state=storage_state,
+            )
+        remote_ids: set[str] = set()
+        for node in identity_links:
+            raw = str(node.get("data-user-id") or node.get("href") or "")
+            match = re.search(r"(?:user|profile)(?:/info)?/(\d+)|[?&](?:id|userId)=(\d+)", raw, re.I)
+            if match:
+                remote_ids.add(next(value for value in match.groups() if value))
+        if len(remote_ids) > 1:
+            return SessionVerification(AdapterStatus.PARSER_CHANGED, error_code="identity_not_verified")
+        remote_id = next(iter(remote_ids), None)
+        return SessionVerification(
+            AdapterStatus.CONNECTED, remote_id,
+            "受保護 dashboard 已透過 HTTP 驗證登出控制與平台 user/profile ID",
+            storage_state=storage_state,
+        )
+
     async def _verify_page(self, page: Page) -> SessionVerification:
         if urlparse(page.url).hostname != "eeclass.nthu.edu.tw" or urlparse(page.url).path == "/":
             await self._goto(page, self.protected_url)

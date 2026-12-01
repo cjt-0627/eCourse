@@ -1294,6 +1294,116 @@ class Worker:
         self.stop_event.set()
 
 
+class _TrackedContext:
+    """Wrap a Playwright BrowserContext so LazyBrowser knows when it closes."""
+
+    def __init__(self, context, release):
+        self._context = context
+        self._release = release
+        self._closed = False
+
+    def __getattr__(self, name):
+        return getattr(self._context, name)
+
+    async def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            await self._context.close()
+        finally:
+            self._release()
+
+
+class LazyBrowser:
+    """Launch Playwright Chromium only when a browser context is actually requested
+    (e.g. SSO login) and shut it down automatically after ``idle_timeout`` seconds
+    with no open contexts so steady-state httpx syncs use zero Chromium RAM/CPU.
+    """
+
+    def __init__(self, *, chromium_sandbox: bool = True, idle_timeout: float = 60.0, launcher=None, on_before_close=None):
+        self._chromium_sandbox = chromium_sandbox
+        self._idle_timeout = idle_timeout
+        self._launcher = launcher
+        self._on_before_close = on_before_close
+        self._lock = asyncio.Lock()
+        self._playwright = None
+        self._browser = None
+        self._active_contexts = 0
+        self._idle_task: asyncio.Task | None = None
+
+    @property
+    def is_running(self) -> bool:
+        return self._browser is not None
+
+    def _cancel_idle_timer(self) -> None:
+        if self._idle_task is not None and not self._idle_task.done():
+            self._idle_task.cancel()
+        self._idle_task = None
+
+    async def _ensure_browser(self):
+        self._cancel_idle_timer()
+        if self._browser is not None:
+            return self._browser
+        if self._launcher is not None:
+            self._playwright, self._browser = await self._launcher()
+        else:
+            from playwright.async_api import async_playwright
+            self._playwright = await async_playwright().start()
+            self._browser = await self._playwright.chromium.launch(
+                headless=True, chromium_sandbox=self._chromium_sandbox,
+            )
+        return self._browser
+
+    async def new_context(self, **kwargs):
+        async with self._lock:
+            browser = await self._ensure_browser()
+            context = await browser.new_context(**kwargs)
+            self._active_contexts += 1
+            return _TrackedContext(context, self._on_context_closed)
+
+    async def new_internal_context(self, **kwargs):
+        async with self._lock:
+            browser = await self._ensure_browser()
+            return await browser.new_context(**kwargs)
+
+    def _on_context_closed(self) -> None:
+        self._active_contexts = max(0, self._active_contexts - 1)
+        if self._active_contexts == 0 and self._browser is not None:
+            self._cancel_idle_timer()
+            self._idle_task = asyncio.create_task(self._idle_close())
+
+    async def _idle_close(self) -> None:
+        try:
+            await asyncio.sleep(self._idle_timeout)
+        except asyncio.CancelledError:
+            return
+        async with self._lock:
+            if self._active_contexts > 0 or self._browser is None:
+                return
+            await self._teardown_locked()
+
+    async def _teardown_locked(self) -> None:
+        browser, playwright = self._browser, self._playwright
+        self._browser, self._playwright = None, None
+        try:
+            if self._on_before_close is not None:
+                await self._on_before_close()
+        except Exception:
+            pass
+        try:
+            if browser is not None:
+                await browser.close()
+        finally:
+            if playwright is not None:
+                await playwright.stop()
+
+    async def close(self) -> None:
+        self._cancel_idle_timer()
+        async with self._lock:
+            await self._teardown_locked()
+
+
 def main():
     from ecourse.config import Settings
     asyncio.run(run_worker(Settings.from_env()))
@@ -1302,22 +1412,22 @@ def main():
 async def run_worker(settings, *, adapters=None, worker_id=None, stop_event=None,
                      retry_delays=(1, 5, 15), periodic_sync=True):
     """Stable CLI/dev entry point. Returns after cancellation or stop_event."""
-    playwright = browser = captcha_solver = managed_browser = None
-    adapter_lock = asyncio.Lock()
+    playwright = managed_browser = captcha_solver = lazy_browser = None
 
-    async def load_adapters():
-        nonlocal playwright, browser, captcha_solver
-        async with adapter_lock:
-            if browser is None:
-                from playwright.async_api import async_playwright
-                from ecourse.adapters import create_platform_adapters
-                from ecourse.decaptcha import OAuthCaptchaSolver
-                if playwright is None:
-                    playwright = await async_playwright().start()
-                browser = await playwright.chromium.launch(headless=True, chromium_sandbox=settings.chromium_sandbox)
-                captcha_solver = OAuthCaptchaSolver(browser)
-                return create_platform_adapters(browser, captcha_solver)
-            return {}
+    if adapters is None:
+        from ecourse.adapters import create_platform_adapters
+        from ecourse.decaptcha import OAuthCaptchaSolver
+
+        async def _close_solver():
+            if captcha_solver is not None:
+                await captcha_solver.close()
+
+        lazy_browser = LazyBrowser(
+            chromium_sandbox=settings.chromium_sandbox,
+            on_before_close=_close_solver,
+        )
+        captcha_solver = OAuthCaptchaSolver(lazy_browser)
+        adapters = create_platform_adapters(lazy_browser, captcha_solver)
 
     async def open_managed_platform(storage_state, target_url):
         nonlocal playwright, managed_browser
@@ -1335,7 +1445,7 @@ async def run_worker(settings, *, adapters=None, worker_id=None, stop_event=None
         return await managed_browser.open(storage_state, target_url)
 
     worker = Worker(
-        settings, adapters=adapters, adapter_loader=load_adapters if adapters is None else None,
+        settings, adapters=adapters,
         worker_id=worker_id, retry_delays=retry_delays, periodic_sync=periodic_sync,
         platform_opener=open_managed_platform,
     )
@@ -1349,21 +1459,8 @@ async def run_worker(settings, *, adapters=None, worker_id=None, stop_event=None
                 installed.append(signum)
             except (NotImplementedError, RuntimeError):
                 pass
-    warmup_task = None
-    if adapters is None:
-        async def _warmup():
-            try:
-                loaded = await load_adapters()
-                if loaded:
-                    worker.adapters.update(loaded)
-                if captcha_solver is not None:
-                    await captcha_solver.warmup()
-            except Exception:
-                # Warmup is best-effort; process_job can still load on demand.
-                pass
-        warmup_task = asyncio.create_task(_warmup())
     try:
-        runner = asyncio.create_task(worker.run())
+        runner = asyncio.create_task(worker.run(poll_seconds=2.0))
         waiter = asyncio.create_task(shutdown.wait())
         done, _ = await asyncio.wait((runner, waiter), return_when=asyncio.FIRST_COMPLETED)
         if waiter in done:
@@ -1375,9 +1472,6 @@ async def run_worker(settings, *, adapters=None, worker_id=None, stop_event=None
             await asyncio.gather(waiter, return_exceptions=True)
             await runner
     finally:
-        if warmup_task is not None and not warmup_task.done():
-            warmup_task.cancel()
-            await asyncio.gather(warmup_task, return_exceptions=True)
         for signum in installed:
             loop.remove_signal_handler(signum)
         for adapter in list(worker.adapters.values()):
@@ -1388,19 +1482,17 @@ async def run_worker(settings, *, adapters=None, worker_id=None, stop_event=None
                 except Exception:
                     pass
         try:
-            if captcha_solver:
+            if lazy_browser is not None:
+                await lazy_browser.close()
+            elif captcha_solver is not None:
                 await captcha_solver.close()
         finally:
             try:
                 if managed_browser:
                     await managed_browser.close()
             finally:
-                try:
-                    if browser:
-                        await browser.close()
-                finally:
-                    if playwright:
-                        await playwright.stop()
+                if playwright:
+                    await playwright.stop()
 
 
 if __name__ == "__main__":

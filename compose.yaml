@@ -67,7 +67,7 @@ services:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "import os, urllib.request as u, urllib.parse as p; u.urlopen(u.Request('http://127.0.0.1:8765/health/ready', headers={'Host': p.urlsplit(os.environ['ECOURSE_BASE_URL']).hostname}), timeout=3).read()"]
-      interval: 10s
+      interval: 30s
       timeout: 5s
       retries: 10
 
@@ -79,7 +79,7 @@ services:
       - |
         # The web service only accepts the Host of ECOURSE_BASE_URL, so probe it
         # by service name while presenting that Host.
-        until python -c "import os, urllib.request as u, urllib.parse as p; u.urlopen(u.Request('http://web:8765/health/ready', headers={'Host': p.urlsplit(os.environ['ECOURSE_BASE_URL']).hostname}), timeout=3).read()"; do sleep 2; done
+        until python -c "import os, urllib.request as u, urllib.parse as p; u.urlopen(u.Request('http://web:8765/health/ready', headers={'Host': p.urlsplit(os.environ['ECOURSE_BASE_URL']).hostname}), timeout=3).read()"; do sleep 5; done
         exec ecourse worker
     restart: unless-stopped
     init: true
