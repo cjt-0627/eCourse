@@ -187,7 +187,7 @@ def begin_school_auth(settings, account: str, password: str, *, platform: str = 
         owners = session.query(Owner).order_by(Owner.created_at).all()
         if not owners:
             local_host = urlsplit(settings.base_url).hostname in {"localhost", "127.0.0.1", "::1"}
-            if settings.environment != "local" or not local_host:
+            if settings.environment != "local" or (not local_host and not getattr(settings, "allow_insecure_http", False)):
                 raise ValueError("正式環境尚未安全初始化擁有者。")
         try:
             vault = Vault(settings.secret_dir)

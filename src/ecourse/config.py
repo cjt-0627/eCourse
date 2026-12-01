@@ -14,6 +14,7 @@ class Settings:
     database_url: str | None = None
     runtime_dir: Path = Path("/tmp")
     chromium_sandbox: bool = True
+    allow_insecure_http: bool = False
 
     def __post_init__(self):
         url = urlsplit(self.base_url)
@@ -25,8 +26,8 @@ class Settings:
             url.port
         except ValueError:
             raise ValueError("ECOURSE_BASE_URL 連接埠無效。") from None
-        if url.scheme != "https" and (self.environment != "local" or url.hostname not in {"localhost", "127.0.0.1", "::1"}):
-            raise ValueError("HTTP 僅允許 localhost 模式；其他部署必須 HTTPS。")
+        if url.scheme != "https" and not self.allow_insecure_http and (self.environment != "local" or url.hostname not in {"localhost", "127.0.0.1", "::1"}):
+            raise ValueError("HTTP 僅允許 localhost 模式；其他部署必須 HTTPS（或設定 ECOURSE_ALLOW_INSECURE_HTTP=true）。")
         if not self.allowed_hosts or any(not host or "*" in host or "/" in host or ":" in host for host in self.allowed_hosts):
             raise ValueError("ECOURSE_ALLOWED_HOSTS 必須使用精確主機名稱，不可包含萬用字元或連接埠。")
         if url.hostname not in self.allowed_hosts:
@@ -55,4 +56,5 @@ class Settings:
             database_url=os.environ.get("ECOURSE_DATABASE_URL"),
             runtime_dir=Path(os.environ.get("ECOURSE_RUNTIME_DIR", "/tmp")).expanduser().resolve(),
             chromium_sandbox=os.environ.get("ECOURSE_CHROMIUM_SANDBOX", "true").strip().casefold() not in {"0", "false", "no", "off"},
+            allow_insecure_http=os.environ.get("ECOURSE_ALLOW_INSECURE_HTTP", "false").strip().casefold() in {"1", "true", "yes", "on"},
         )

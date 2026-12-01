@@ -252,6 +252,7 @@ def _run_dev_processes(settings: Settings, host: str, port: int, browser: str = 
         ECOURSE_BASE_URL=settings.base_url, ECOURSE_ALLOWED_HOSTS=",".join(settings.allowed_hosts),
         ECOURSE_ENV=settings.environment, ECOURSE_RUNTIME_DIR=str(settings.runtime_dir),
         ECOURSE_CHROMIUM_SANDBOX="true" if settings.chromium_sandbox else "false",
+        ECOURSE_ALLOW_INSECURE_HTTP="true" if settings.allow_insecure_http else "false",
     )
     if settings.database_url:
         environment["ECOURSE_DATABASE_URL"] = settings.database_url

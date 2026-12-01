@@ -22,6 +22,29 @@ def test_production_requires_https_and_exact_host(tmp_path):
     assert configured.base_url == "https://example.test"
 
 
+def test_allow_insecure_http_permits_non_localhost_http(tmp_path, monkeypatch):
+    vps_local = Settings(
+        tmp_path / "data", tmp_path / "secrets",
+        base_url="http://203.0.113.10:8765/", allowed_hosts=("203.0.113.10",),
+        environment="local", allow_insecure_http=True,
+    )
+    assert vps_local.base_url == "http://203.0.113.10:8765"
+    vps_prod = Settings(
+        tmp_path / "data", tmp_path / "secrets",
+        base_url="http://203.0.113.10:8765", allowed_hosts=("203.0.113.10",),
+        environment="production", allow_insecure_http=True,
+    )
+    assert vps_prod.base_url == "http://203.0.113.10:8765"
+    monkeypatch.setenv("ECOURSE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("ECOURSE_SECRET_DIR", str(tmp_path / "secrets"))
+    monkeypatch.setenv("ECOURSE_BASE_URL", "http://203.0.113.10:8765")
+    monkeypatch.setenv("ECOURSE_ALLOWED_HOSTS", "203.0.113.10")
+    monkeypatch.setenv("ECOURSE_ALLOW_INSECURE_HTTP", "true")
+    loaded = Settings.from_env()
+    assert loaded.allow_insecure_http is True
+    assert loaded.base_url == "http://203.0.113.10:8765"
+
+
 def test_local_server_port_updates_origin_and_allows_explicit_container_bind(tmp_path):
     settings = Settings(tmp_path / "data", tmp_path / "secrets")
     updated, port = server_settings(settings, "127.0.0.1", 8976)
