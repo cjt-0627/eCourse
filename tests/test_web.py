@@ -77,6 +77,23 @@ def test_first_run_is_initialized_from_the_login_ui(tmp_path):
     assert (secrets / "master-v1.key").exists()
 
 
+def test_non_localhost_http_setup_and_cookie_when_insecure_http_enabled(tmp_path):
+    data, secrets = tmp_path / "data", tmp_path / "secrets"
+    origin = "http://203.0.113.10:8765"
+    settings = Settings(
+        data, secrets, base_url=origin, allowed_hosts=("203.0.113.10",),
+        environment="local", allow_insecure_http=True,
+    )
+    with TestClient(create_app(settings), base_url=origin) as client:
+        page = client.get("/login")
+        assert page.status_code == 200 and 'id="setup-form"' in page.text
+        assert "secure" not in page.headers.get("set-cookie", "").lower()
+        token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        initialized = client.post("/api/v1/setup", headers={"Origin": origin, "X-CSRF-Token": token}, json={"csrf_token": token})
+        assert initialized.status_code == 201
+        assert initialized.json()["data"] == {"initialized": True}
+
+
 def test_login_event_crud_and_logout(web):
     client, _settings, _db, _owner = web
     headers = login(client)

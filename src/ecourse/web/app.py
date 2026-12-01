@@ -398,7 +398,7 @@ def create_app(settings=None) -> FastAPI:
         # stale cookie while serving a freshly rendered first-run page.
         if request.headers.get("origin") != _origin(settings) or not supplied or not secrets.compare_digest(supplied, body.csrf_token):
             return _error(request, 403, "csrf_failed", "安全驗證已失效，請重新整理後再試。")
-        if settings.environment != "local" or not local_host:
+        if settings.environment != "local" or (not local_host and not getattr(settings, "allow_insecure_http", False)):
             return _error(request, 403, "setup_not_allowed", "此部署不允許透過網頁初始化。")
         if _ready(db):
             return _error(request, 409, "already_initialized", "系統已完成初始化。")
