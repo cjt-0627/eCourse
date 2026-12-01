@@ -26,7 +26,7 @@ x-ecourse-service: &ecourse-service
       exec "$@"
     - --
   volumes:
-    - ecourse-secrets:/var/lib/ecourse/secrets
+    - ./data/secrets:/var/lib/ecourse/secrets
     - ecourse-runtime:/run/ecourse
   depends_on:
     postgres:
@@ -41,7 +41,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-ecourse}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.docker}
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - ./data/postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -91,6 +91,5 @@ services:
         condition: service_completed_successfully
 
 volumes:
-  postgres-data:
-  ecourse-secrets:
+  # Keep runtime IPC socket on a named volume (macOS bind mounts do not support Unix sockets).
   ecourse-runtime:
