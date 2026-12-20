@@ -560,7 +560,7 @@ def test_grades_page_shows_every_course(web):  # noqa: F811
 
     assert page.count('class="active" href="/grades"') == 2  # sidebar and mobile menu
     weighted = section(page, "作業系統")
-    assert re.search(r"已公布比重</dt><dd>30%", weighted)
+    assert re.search(r"已公布成績比重</dt><dd>30%", weighted)
     assert re.search(r"目前加權得分</dt><dd>25 ", weighted)
     assert re.search(r"已公布部分平均</dt><dd>83.33", weighted)
     assert weighted.index("Midterm") < weighted.index("Lab1") and "比重 20%" in weighted

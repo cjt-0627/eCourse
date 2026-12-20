@@ -55,7 +55,7 @@
   {% endfor %}
   {% if course.summary %}
   <dl class="grade-summary">
-    <div><dt>{{ t('已公布比重') }}</dt><dd>{{ course.summary.published_weight }}%</dd></div>
+    <div><dt>{{ t('已公布成績比重') }}</dt><dd>{{ course.summary.published_weight }}%</dd></div>
     <div><dt>{{ t('目前加權得分') }}</dt><dd>{{ course.summary.earned }} <small>/ {{ course.summary.published_weight }}</small></dd></div>
     <div><dt>{{ t('已公布部分平均') }}</dt><dd>{{ course.summary.average }}</dd></div>
   </dl>
