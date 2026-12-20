@@ -36,6 +36,14 @@ class NeedsBrowser(Exception):
     """The page cannot be read over plain HTTP; use the browser instead."""
 
 
+class UnexpectedStatus(NeedsBrowser):
+    """The platform answered, but not with a normal page (e.g. 403)."""
+
+    def __init__(self, status_code: int):
+        super().__init__(f"http_{status_code}")
+        self.status_code = status_code
+
+
 class SessionExpired(Exception):
     pass
 
@@ -189,7 +197,7 @@ class EeclassHttp:
         if response.status_code == 429:
             raise RateLimited
         if response.status_code != 200:
-            raise NeedsBrowser
+            raise UnexpectedStatus(response.status_code)
         html = response.text
         if is_challenge_page(html):
             raise NeedsBrowser

@@ -1,0 +1,452 @@
+import asyncio
+import json
+import re
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from ecourse.adapters.base import CourseItem, FetchResult
+from ecourse.adapters.eeclass import EeclassAdapter, _assignment_detail
+from ecourse.adapters.elearn import ElearnAdapter, _grade_text
+from ecourse.db.models import CourseGroup, CourseSelection, CourseSource, LearningItem, Owner, PlatformConnection, SyncJob, SyncScope
+from ecourse.grades import GRADE_SCOPE, build_rows, format_number, parse_score, split_weight, summarize
+from ecourse.parsing.html import parse_eeclass_activity_page
+from ecourse.services import Service
+from ecourse.worker import Worker
+
+from tests.test_web import login, web  # noqa: F401  (pytest fixture)
+
+
+# --- pure calculation -------------------------------------------------------
+
+@pytest.mark.parametrize(("title", "expected"), [
+    ("Midterm (15%)", ("Midterm", 15.0)),
+    ("作業1（2.5％）", ("作業1", 2.5)),
+    ("Lab (A) (4 %)", ("Lab (A)", 4.0)),
+    ("Quiz 1 (0%)", ("Quiz 1", 0.0)),
+    ("總成績", ("總成績", None)),
+    ("(15%)", ("(15%)", None)),
+])
+def test_split_weight(title, expected):
+    assert split_weight(title) == expected
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("85", (85.0, 100.0, True)),
+    ("85.5 / 100", (85.5, 100.0, False)),
+    ("100.00 / 200", (100.0, 200.0, False)),
+    ("85 分", (85.0, 100.0, True)),
+    ("85%", (85.0, 100.0, True)),
+    ("A+", None), ("Completed", None), ("", None), (None, None), ("5 / 0", None), ("85abc", None),
+])
+def test_parse_score(text, expected):
+    assert parse_score(text) == expected
+
+
+def test_format_number_keeps_zeros_that_matter():
+    assert [format_number(value) for value in (45.0, 100.0, 36.5, 81.111, 0.0)] == ["45", "100", "36.5", "81.11", "0"]
+
+
+def grade(title, text, position=1, kind="grade"):
+    return {"id": title, "kind": kind, "title": title, "grade_text": text, "remote_item_id": f"score:1:{position}:{title}"}
+
+
+def test_summary_counts_only_weighted_numeric_grades():
+    rows = build_rows([
+        grade("Final (30%)", "A", 4), grade("Midterm (20%)", "80", 3), grade("Lab10 (10%)", "90", 2),
+        grade("Lab2 (0%)", "100", 1), grade("總成績", "99", 5),
+    ])
+    assert [row["name"] for row in rows] == ["Lab2", "Lab10", "Midterm", "Final", "總成績"]  # school page order
+    assert summarize(rows) == {"published_weight": "30", "earned": "25", "average": "83.33", "assumed_maximum": True}
+
+
+def test_summary_uses_the_published_maximum():
+    summary = summarize(build_rows([grade("Exam (50%)", "100 / 200")]))
+    assert summary == {"published_weight": "50", "earned": "25", "average": "50", "assumed_maximum": False}
+
+
+def test_no_summary_without_usable_weights():
+    assert summarize(build_rows([grade("Lab1 (0%)", "100"), grade("Quiz", "90", 2)])) is None
+    # A category total next to its own parts adds up to more than 100%.
+    assert summarize(build_rows([grade("作業 (60%)", "90"), grade("期末 (60%)", "90", 2)])) is None
+
+
+def test_rows_keep_real_duplicate_columns_but_not_the_same_homework_twice():
+    rows = build_rows([
+        grade("Quiz (5%)", "90", 1), grade("Quiz (5%)", "80", 2),
+        grade("Quiz", "90", kind="quiz"), grade("HW1", "Completed", kind="assignment"), grade("HW2", None, kind="assignment"),
+    ])
+    assert [(row["name"], row["grade_text"], row["from_coursework"]) for row in rows] == [
+        ("Quiz", "90", False), ("Quiz", "80", False), ("HW1", "Completed", True),
+    ]
+
+
+# --- what each platform's grade page answered -------------------------------
+
+SCORE_TABLE = (
+    "<table><thead><tr><th>姓名</th><th>Midterm (15%)</th></tr></thead>"
+    "<tbody><tr><td>測試生</td><td>{score}</td></tr></tbody></table>"
+)
+
+
+def eeclass_result(score_response):
+    def handler(request):
+        if request.url.path == "/course/score/101":
+            return score_response(request)
+        return httpx.Response(200, html="<html><body class='body-course'><div id='fs-content'></div></body></html>")
+
+    state = {"cookies": [{"name": "s", "value": "v", "domain": "eeclass.nthu.edu.tw", "path": "/"}]}
+    adapter = EeclassAdapter(object(), use_http=True, http_transport=httpx.MockTransport(handler))
+    return asyncio.run(adapter.fetch_course(state, "101"))
+
+
+def html(body):
+    return lambda request: httpx.Response(200, html=f"<html><body><div id='fs-content'><div id='region-main'>{body}</div></div></body></html>")
+
+
+def slow(request):
+    raise httpx.ReadTimeout("slow", request=request)
+
+
+@pytest.mark.parametrize(("response", "state", "reason", "count"), [
+    (html(SCORE_TABLE.format(score="90")), "read", None, 1),
+    (html(SCORE_TABLE.format(score="不開放")), "read", None, 0),
+    (html("<p>尚無資料</p>"), "empty", None, 0),
+    (lambda request: httpx.Response(403), "closed", "http_403", 0),
+    (lambda request: httpx.Response(500), "failed", "http_500", 0),
+    (slow, "failed", "upstream_timeout", 0),
+])
+def test_eeclass_reports_how_the_score_page_answered(response, state, reason, count):
+    result = eeclass_result(response)
+    assert (result.grade_state, result.grade_reason) == (state, reason)
+    assert sum(item.kind == "grade" for item in result.records) == count
+    assert result.complete is True  # a missing score page never fails the whole course
+
+
+GRADEBOOK = (
+    "<table class='user-grade'><tbody><tr><th class='column-itemname'>手動項目 Exam 1</th>"
+    "<td class='column-grade'>{score}</td><td class='column-range'>0–100</td></tr></tbody></table>"
+)
+
+
+@pytest.mark.parametrize(("response", "state", "reason", "count"), [
+    (html(GRADEBOOK.format(score="50.00")), "read", None, 1),
+    (html(GRADEBOOK.format(score="-")), "read", None, 0),
+    (html("<table><tbody><tr><td>別的表格</td></tr></tbody></table>"), "empty", None, 0),
+    (lambda request: httpx.Response(404), "failed", "http_404", 0),
+    (slow, "failed", "upstream_timeout", 0),
+])
+def test_elearn_reports_how_the_gradebook_answered(response, state, reason, count):
+    def handler(request):
+        if request.url.path == "/grade/report/user/index.php":
+            return response(request)
+        return httpx.Response(200, html="<html><body id='page-course-view-topics'><div id='region-main'></div></body></html>")
+
+    cookies = {"cookies": [{"name": "MoodleSession", "value": "v", "domain": "elearn.nthu.edu.tw", "path": "/"}]}
+    adapter = ElearnAdapter(object(), use_http=True, http_transport=httpx.MockTransport(handler))
+    result = asyncio.run(adapter.fetch_course(cookies, "7"))
+    assert (result.grade_state, result.grade_reason) == (state, reason)
+    assert sum(item.kind == "grade" for item in result.records) == count
+
+
+# --- scores shown on eeclass homework and quiz lists ------------------------
+
+EXAM_LIST = (Path(__file__).parent / "fixtures/platforms/eeclass_exam_list.html").read_text(encoding="utf-8")
+EMPTY_ROW = '<tr id="noData" role="noData"><td class="td text-center"> Fixture text </td></tr>'
+
+
+def exam_list(*scores):
+    """The real (de-identified) quiz list page with invented rows put into its table."""
+    rows = ""
+    for number, value in enumerate(scores, 1):
+        rows += (
+            f'<tr><td>{number}</td><td><div><a href="/course/exam/{number}"><span>Quiz {number}</span></a></div></td>'
+            f"<td>2026-11-0{number} 10:00</td><td><div>{value}</div></td></tr>"
+        )
+    assert EXAM_LIST.count(EMPTY_ROW) == 1
+    return EXAM_LIST.replace(EMPTY_ROW, rows)
+
+
+@pytest.mark.parametrize(("shown", "grade_text", "status"), [
+    ("85", "85", "graded"), ("<a href='#'> 85.5 </a>", "85.5", "graded"), ("17 / 20", "17 / 20", "graded"),
+    ("0", "0", "graded"), ("A-", "A-", "graded"),
+    ("", "", "unknown"), ("-", "", "unknown"), ("未公布", "", "unknown"), ("2026-12-25 公布", "", "unknown"), ("10:30", "", "unknown"),
+])
+def test_quiz_score_is_read_from_the_list_page(shown, grade_text, status):
+    items = parse_eeclass_activity_page(exam_list("70", shown), "https://eeclass.nthu.edu.tw/course/examList/101", "101", "quiz")
+    assert [(item.remote_id, item.title) for item in items] == [("1", "Quiz 1"), ("2", "Quiz 2")]
+    assert items[0].grade_text == "70"
+    assert (items[1].grade_text, items[1].remote_status) == (grade_text, status)
+
+
+def test_list_score_needs_a_matching_column_and_survives_a_menu_link():
+    link = '<a href="/course/exam/1">Quiz 1</a>'
+    parse = lambda body: parse_eeclass_activity_page(f"<html><body>{body}</body></html>", "https://eeclass.nthu.edu.tw/course/examList/101", "101", "quiz")[0]
+    table = f"<table><thead><tr><th>標題</th><th>分數</th></tr></thead><tbody><tr><td>{link}</td><td>85</td></tr></tbody></table>"
+    assert parse(f"<nav>{link}</nav>{table}").grade_text == "85"
+    assert parse(table.replace("分數", "人數")).grade_text is None
+    assert parse(table.replace("<td>85</td>", "<td>1</td><td>85</td>")).grade_text is None  # columns do not line up
+    assert parse(f"<nav>{link}</nav>").grade_text is None
+
+
+def test_homework_list_score_does_not_claim_pending_work_is_ungraded():
+    body = (
+        "<table><thead><tr><th>作業</th><th>分數</th></tr></thead><tbody>"
+        "<tr><td><a href='/course/homework/1'>HW1</a></td><td>92</td></tr>"
+        "<tr><td><a href='/course/homework/2'>HW2</a></td><td>尚未批改</td></tr></tbody></table>"
+    )
+    items = parse_eeclass_activity_page(body, "https://eeclass.nthu.edu.tw/course/homeworkList/101", "101", "assignment")
+    assert [(item.grade_text, item.remote_status) for item in items] == [("92", "graded"), (None, "unknown")]
+
+
+def test_detail_page_keeps_the_list_score():
+    def detail(item, text):
+        return _assignment_detail(item, text, None).records[0]
+
+    quiz = CourseItem(remote_id="1", kind="quiz", title="Quiz 1", url="https://eeclass.nthu.edu.tw/course/exam/1", remote_status="graded", grade_text="85")
+    kept = detail(quiz, "截止時間: 2026-11-01 10:00\n說明: 期中")
+    assert (kept.grade_text, kept.remote_status) == ("85", "graded") and kept.due_at is not None
+    assert detail(quiz, "狀態: 未繳交").remote_status == "not_submitted"
+    assert detail(replace(quiz, grade_text="", remote_status="unknown"), "成績: 85").grade_text is None
+    homework = CourseItem(remote_id="1", kind="assignment", title="HW", url="https://eeclass.nthu.edu.tw/course/homework/1")
+    report = _assignment_detail(homework, "說明", "狀態: 已繳交\n成績: 85").records[0]
+    assert (report.grade_text, report.remote_status) == ("85", "graded")  # no list score: read from the report page
+
+
+@pytest.mark.parametrize("description", ["Score breakdown\nPart A 50%", "Score breakdown: 50/50", "Score weighting\n10%", "Score: 100", "成績比重\n10%"])
+def test_homework_description_is_never_a_grade(description):
+    homework = CourseItem(remote_id="1", kind="assignment", title="HW", url="https://eeclass.nthu.edu.tw/course/homework/1")
+    item = _assignment_detail(homework, f"繳交期限\n2026-11-01 10:00\n{description}", None).records[0]
+    assert item.grade_text is None and item.remote_status == "unknown" and item.due_at is not None
+
+
+@pytest.mark.parametrize(("report", "grade"), [
+    ("Score\n85", "85"), ("Score: 85.5", "85.5"), ("Score\t17 / 20\t好", "17 / 20"), ("成績 90 分", "90 分"), ("Grade\nA-", "A-"), ("Score A", "A"),
+    ("Score breakdown\n50%", None), ("Score\nComment", None), ("Score\n-", None), ("成績\n尚未評分", None), ("Score\n2026-12-25", None),
+])
+def test_report_page_grade_must_look_like_a_score(report, grade):
+    homework = CourseItem(remote_id="1", kind="assignment", title="HW", url="https://eeclass.nthu.edu.tw/course/homework/1")
+    item = _assignment_detail(homework, "說明", f"狀態\n已繳交\n{report}").records[0]
+    assert (item.grade_text, item.remote_status) == (grade, "graded" if grade else "submitted")
+
+
+@pytest.mark.parametrize(("text", "grade"), [
+    ("Grade to pass: 5.00 out of 10.00", None), ("成績狀態\n尚未評分", None), ("Graded\nYes", None), ("Grade\n-", None),
+    ("Grade\t85.00 / 100.00", "85.00 / 100.00"), ("Grade\nSatisfactory", "Satisfactory"), ("Your final grade is 85.00", "85.00"), ("你的最終成績為 85", "85"),
+])
+def test_elearn_grade_label_is_not_a_prefix(text, grade):
+    assert _grade_text(text) == grade
+
+
+# --- storing grades across syncs --------------------------------------------
+
+def add_course(session, owner_id, connection_id, name, *, state="selected", code=None):
+    group = CourseGroup(owner_id=owner_id, display_name=name, course_code=code)
+    source = CourseSource(owner_id=owner_id, connection_id=connection_id, remote_course_id=name, title=name)
+    session.add_all((group, source)); session.flush()
+    session.add(CourseSelection(owner_id=owner_id, group_id=group.id, source_id=source.id, selection_state=state, preference_version=1))
+    session.flush()
+    return group.id, source.id
+
+
+def score(position, title, value):
+    return CourseItem(
+        remote_id=f"score:1:{position}:{title}", kind="grade", title=title, grade_text=value,
+        url="https://eeclass.nthu.edu.tw/course/score/1", remote_status="graded", status_evidence="gradebook",
+    )
+
+
+@pytest.fixture
+def sync(backend):
+    """Run one sync whose only course answers with the given FetchResult."""
+    settings, db, owner = backend
+    service = Service(settings)
+    credential = service.save_credentials(owner.id, "account-a", "secret-a")
+    public = service.connect(owner.id, "eeclass", credential["id"])
+    with db.session() as session:
+        _group_id, source_id = add_course(session, owner.id, public["connection"]["id"], "課程")
+        session.add(LearningItem(owner_id=owner.id, source_course_id=source_id, remote_item_id="hw", kind="assignment", title="作業"))
+
+    def run(result):
+        service.enqueue_sync(owner.id, "eeclass")
+        worker = Worker(settings, worker_id="worker")
+        job = worker.claim_job()
+
+        class Adapter:
+            async def fetch_course(self, storage_state, remote_id):
+                if isinstance(result, Exception):
+                    raise result
+                return result
+
+        asyncio.run(worker._fetch_selected(job.id, Adapter(), {}))
+        with db.session() as session:
+            row = session.get(SyncJob, job.id)
+            row.state, row.lease_owner, row.lease_until = "succeeded", None, None
+            titles = sorted(session.scalars(select(LearningItem.title).where(LearningItem.kind == "grade")))
+            scans = session.scalars(select(SyncScope).where(SyncScope.scope_type == GRADE_SCOPE)).all()
+            assert len(scans) <= 1  # one current answer per course, not one per hourly sync
+            assert session.scalar(select(LearningItem).where(LearningItem.remote_item_id == "hw")) is not None
+            return titles, json.loads(scans[0].warnings) if scans else None
+
+    return run
+
+
+def test_grades_follow_the_school_page_when_the_teacher_changes_columns(sync):
+    before = FetchResult((score(1, "Lab1 (4%)", "90"), score(2, "Midterm (15%)", "80")), (), True, grade_state="read")
+    assert sync(before) == (["Lab1 (4%)", "Midterm (15%)"], ["read"])
+
+    inserted = FetchResult((score(1, "Lab1 (4%)", "90"), score(2, "Lab2 (4%)", "70"), score(3, "Midterm (15%)", "80")), (), True, grade_state="read")
+    assert sync(inserted) == (["Lab1 (4%)", "Lab2 (4%)", "Midterm (15%)"], ["read"])
+
+    hidden = FetchResult((score(1, "Lab1 (4%)", "90"),), (), True, grade_state="read")
+    assert sync(hidden) == (["Lab1 (4%)"], ["read"])
+    assert sync(FetchResult((), (), True, grade_state="read")) == ([], ["read"])
+
+
+@pytest.mark.parametrize(("answer", "outcome"), [
+    (FetchResult((), (), True, grade_state="failed", grade_reason="upstream_timeout"), ["failed", "upstream_timeout"]),
+    (FetchResult((), (), True, grade_state="closed", grade_reason="http_403"), ["closed", "http_403"]),
+    (FetchResult((), (), True, grade_state="empty"), ["empty"]),
+    (FetchResult((), (), False, ("session_expired",)), ["failed", "session_expired"]),
+    (RuntimeError("boom"), ["failed", "course_refresh_failed"]),
+])
+def test_unreadable_grade_page_never_erases_stored_grades(sync, answer, outcome):
+    sync(FetchResult((score(1, "Lab1 (4%)", "90"),), (), True, grade_state="read"))
+    assert sync(answer) == (["Lab1 (4%)"], outcome)
+
+
+def test_list_scores_update_without_losing_the_due_date(backend):
+    settings, db, owner = backend
+    service = Service(settings)
+    credential = service.save_credentials(owner.id, "account-a", "secret-a")
+    public = service.connect(owner.id, "eeclass", credential["id"])
+    due = datetime(2026, 11, 1, 2, tzinfo=UTC)
+    with db.session() as session:
+        _group_id, source_id = add_course(session, owner.id, public["connection"]["id"], "示範課程")
+        session.add_all([
+            LearningItem(owner_id=owner.id, source_course_id=source_id, remote_item_id="1", kind="quiz", title="Quiz 1", remote_status="unknown", due_at=due, date_precision="exact"),
+            LearningItem(owner_id=owner.id, source_course_id=source_id, remote_item_id="2", kind="assignment", title="HW", remote_status="not_submitted", due_at=due, date_precision="exact"),
+        ])
+    service.enqueue_sync(owner.id, "eeclass")
+    worker = Worker(settings, worker_id="worker")
+    job = worker.claim_job()
+
+    def listing(remote_id, kind, score):
+        item = CourseItem(remote_id=remote_id, kind=kind, title="x", url="https://eeclass.nthu.edu.tw/course/exam/1", grade_text=score, remote_status="graded" if score else "unknown")
+        asyncio.run(worker._commit_content(job.id, source_id, [{"item": item, "content_text": None, "published_at": None}], complete=False, warnings=[]))
+        with db.session() as session:
+            row = session.scalar(select(LearningItem).where(LearningItem.remote_item_id == remote_id))
+            assert row.due_at.replace(tzinfo=UTC) == due and row.date_precision == "exact"
+            return row.grade_text, row.remote_status
+
+    assert listing("1", "quiz", "85") == ("85", "graded")
+    assert listing("1", "quiz", "90") == ("90", "graded")  # regraded
+    assert listing("1", "quiz", "") == (None, "unknown")  # withdrawn by the teacher
+    assert listing("2", "assignment", "0") == ("0", "not_submitted")  # a zero does not mean it was handed in
+
+
+# --- the page ---------------------------------------------------------------
+
+def seed_page(db, owner):
+    with db.session() as session:
+        # Signing in already prepares an eeclass connection for that owner.
+        connection = session.scalar(select(PlatformConnection).where(
+            PlatformConnection.owner_id == owner.id, PlatformConnection.platform == "eeclass",
+        ))
+        if connection is None:
+            connection = PlatformConnection(owner_id=owner.id, platform="eeclass", auth_state="connected", generation=1)
+            session.add(connection); session.flush()
+        job = SyncJob(owner_id=owner.id, connection_id=connection.id, generation=1, state="succeeded")
+        session.add(job); session.flush()
+
+        def course(name, state, items=(), selection="selected"):
+            group_id, source_id = add_course(session, owner.id, connection.id, name, state=selection)
+            for position, (kind, title, text) in enumerate(items, 1):
+                session.add(LearningItem(
+                    owner_id=owner.id, source_course_id=source_id, remote_item_id=f"score:1:{position}:{title}",
+                    kind=kind, title=title, remote_status="graded", grade_text=text,
+                ))
+            if state:
+                session.add(SyncScope(job_id=job.id, course_source_id=source_id, scope_type=GRADE_SCOPE, warnings=json.dumps([state])))
+            return group_id
+
+        return {
+            "weighted": course("作業系統", "read", [("grade", "Midterm (20%)", "80"), ("grade", "Lab1 (10%)", "90")]),
+            "stale": course("線性代數", "failed", [("grade", "期中考", "77")]),
+            "homework": course("機率", "closed", [("assignment", "HW1", "Completed"), ("assignment", "HW2", None), ("quiz", "期中測驗", "88")]),
+            "none": course("歷史", "read"),
+            "closed": course("體育", "closed"),
+            "failed": course("化學", "failed"),
+            "unchecked": course("物理", None),
+            "disabled": course("停用課", "read", [("grade", "不該出現", "1")], "disabled"),
+        }
+
+
+def section(page, name):
+    """The HTML of the one panel that mentions ``name``."""
+    panels = [panel for panel in re.split(r"(?=<section )", page) if name in panel]
+    assert len(panels) == 1, name
+    return panels[0]
+
+
+def test_grades_page_shows_every_course(web):  # noqa: F811
+    client, _settings, db, owner = web
+    assert client.get("/grades", follow_redirects=False).headers["location"] == "/login"
+    login(client)
+    groups = seed_page(db, owner)
+    page = client.get("/grades").text
+
+    assert page.count('class="active" href="/grades"') == 2  # sidebar and mobile menu
+    weighted = section(page, "作業系統")
+    assert re.search(r"已公布比重</dt><dd>30%", weighted)
+    assert re.search(r"目前加權得分</dt><dd>25 ", weighted)
+    assert re.search(r"已公布部分平均</dt><dd>83.33", weighted)
+    assert weighted.index("Midterm") < weighted.index("Lab1") and "比重 20%" in weighted
+    assert f'href="/courses/{groups["weighted"]}/grades"' in weighted and "這次沒有讀到" not in weighted
+
+    stale = section(page, "線性代數")
+    assert "77" in stale and "以下是之前抓到的成績" in stale and "只列出成績" in stale
+    homework = section(page, "機率")
+    assert "Completed" in homework and "作業成績" in homework and "HW2" not in homework
+    assert re.search(r"期中測驗</strong></a><small>測驗成績</small></div><span class=\"grade\">88<", homework)
+    assert "之前抓到的成績" not in homework  # nothing here came from the closed grade page
+
+    waiting = section(page, "還沒有成績的課程")
+    for name, message in (("歷史", "老師還沒公布成績"), ("體育", "沒有開放這門課的成績頁"), ("化學", "這次沒有讀到成績頁"), ("物理", "還沒檢查過成績頁")):
+        assert re.search(f"{name}</strong></a><small>[^<]*{message}", waiting)
+    assert "停用課" not in page and "不該出現" not in page
+    assert "當成滿分 100" in page
+
+
+def test_grade_detail_returns_to_the_grades_page(web):  # noqa: F811
+    client, _settings, db, owner = web
+    login(client)
+    seed_page(db, owner)
+    link = re.search(r'href="(/items/[^"]+\?back=/grades)"', client.get("/grades").text).group(1)
+    detail = client.get(link).text
+    assert 'href="/grades"' in detail and 'class="active" href="/grades"' in detail
+
+
+def test_grades_page_is_private_to_its_owner_and_translated(web):  # noqa: F811
+    client, _settings, db, owner = web
+    headers = login(client)
+    with db.session() as session:
+        other = Owner(login_name="someone-else")
+        session.add(other); session.flush()
+        session.expunge(other)
+    seed_page(db, other)
+    empty = client.get("/grades").text
+    assert "還沒有可以統計的課程" in empty and "作業系統" not in empty
+
+    seed_page(db, owner)
+    client.put("/api/v1/settings/language", headers=headers, json={"locale": "en"})
+    page = client.get("/grades").text
+    assert "Published weight" in page and "Courses without grades yet" in page
+    visible = re.sub(r"<[^>]+>", " ", page[page.index("<main>"):page.index("</main>")])
+    for name in ("作業系統", "線性代數", "機率", "歷史", "體育", "化學", "物理", "期中考", "期中測驗"):
+        visible = visible.replace(name, "")
+    assert not re.findall(r"[\u4e00-\u9fff]+", visible)  # every interface string has an English version

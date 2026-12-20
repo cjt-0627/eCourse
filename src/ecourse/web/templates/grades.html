@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block action %}<button data-action="sync">{{ t('更新課程') }}</button>{% endblock %}
+{% block content %}
+{% set graded=data.get('graded',[]) %}
+{% set waiting=data.get('waiting',[]) %}
+{% macro name(course) %}{{ course_name(course.get('display_name'), course.get('course_code')) or t('未命名課程') }}{% endmacro %}
+{% if not graded and not waiting %}
+<div class="empty"><h2>{{ t('還沒有可以統計的課程') }}</h2><p>{{ t('請先到「課程」頁選擇課程資料來源，同步後就會在這裡看到成績。') }}</p><a class="button" href="/courses">{{ t('全部課程') }}</a></div>
+{% endif %}
+{% for course in graded %}
+<section class="panel course-section grade-course" aria-labelledby="grades-{{ course.id }}">
+  <header><h2 id="grades-{{ course.id }}"><a href="/courses/{{ course.id }}/grades">{{ name(course) }}</a></h2></header>
+  {% if course.stale %}<p class="grade-stale">{% if course.scan_state == 'failed' %}{{ t('這次沒有讀到成績頁，以下是之前抓到的成績。') }}{% else %}{{ t('學校網站目前沒有顯示這門課的成績頁，以下是之前抓到的成績。') }}{% endif %}</p>{% endif %}
+  {% if course.summary %}
+  <dl class="grade-summary">
+    <div><dt>{{ t('已公布比重') }}</dt><dd>{{ course.summary.published_weight }}%</dd></div>
+    <div><dt>{{ t('目前加權得分') }}</dt><dd>{{ course.summary.earned }} <small>/ {{ course.summary.published_weight }}</small></dd></div>
+    <div><dt>{{ t('已公布部分平均') }}</dt><dd>{{ course.summary.average }}</dd></div>
+  </dl>
+  {% else %}<p class="fine">{{ t('這門課沒有可以計算的比重，只列出成績。') }}</p>{% endif %}
+  {% for row in course.rows %}
+  <article class="row"><div><a href="/items/{{ row.id }}?back=/grades"><strong>{{ row.name }}</strong></a><small>{% if row.from_coursework %}{{ t('測驗成績') if row.kind == 'quiz' else t('作業成績') }}{% elif row.weight_text %}{{ t('比重') }} {{ row.weight_text }}%{% else %}{{ t('沒有標示比重') }}{% endif %}</small></div><span class="grade">{{ row.grade_text }}</span></article>
+  {% endfor %}
+</section>
+{% endfor %}
+{% if waiting %}
+<section class="panel course-section" aria-labelledby="grades-waiting">
+  <header><h2 id="grades-waiting">{{ t('還沒有成績的課程') }}</h2></header>
+  {% for course in waiting %}
+  <article class="row"><div><a href="/courses/{{ course.id }}/grades"><strong>{{ name(course) }}</strong></a><small>{{ t(course.scan_message) }}</small></div></article>
+  {% endfor %}
+</section>
+{% endif %}
+{% if graded or waiting %}
+<p class="fine">{% if data.get('assumed_maximum') %}{{ t('eeclass 沒有提供滿分，計算時當成滿分 100。') }} {% endif %}{{ t('這裡的計算只供參考，學期成績以學校公布的為準。停用的課程不會列出。') }}</p>
+{% endif %}
+{% endblock %}

@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ecourse.db import Database
 from ecourse.db import models as m
+from ecourse.grades import GRADE_SCOPE, build_rows, summarize
 from ecourse.platforms import managed_platform_url
 from ecourse.vault import Vault
 
@@ -592,6 +593,41 @@ class Service:
             for row, connection in announcements
         ]
         return course
+
+    def list_grades(self, owner_id: str) -> list[dict]:
+        """Every course with a chosen source, its published grades and a weighted summary."""
+        items_by_course = {}  # 課程編號 -> 這門課的所有課務和成績
+        for item in self.list_items(owner_id, {"limit": 0, "include_grades": True}):
+            items_by_course.setdefault(item["course_id"], []).append(item)
+
+        scans = {}  # 課程來源編號 -> 成績頁最近一次的讀取結果
+        with self.db.session() as session:
+            found = session.execute(
+                select(m.SyncScope.course_source_id, m.SyncScope.warnings)
+                .join(m.CourseSource, m.CourseSource.id == m.SyncScope.course_source_id)
+                .where(m.CourseSource.owner_id == owner_id, m.SyncScope.scope_type == GRADE_SCOPE)
+            ).all()
+        for source_id, outcome in found:
+            scans[source_id] = json.loads(outcome)[0]
+
+        result = []  # 每門課一筆
+        for course in self.list_courses(owner_id):
+            if course["selection_required"] or course["disabled"]:
+                continue
+            scan_state = None  # 目前選用的來源的讀取結果；從沒讀過就是 None
+            for source in course["sources"]:
+                if source["selection_state"] == "selected":
+                    scan_state = scans.get(source["id"])
+            rows = build_rows(items_by_course.get(course["id"], []))
+            result.append({
+                "id": course["id"],
+                "display_name": course["display_name"],
+                "course_code": course["course_code"],
+                "rows": rows,
+                "summary": summarize(rows),
+                "scan_state": scan_state,
+            })
+        return result
 
     def list_course_materials(self, owner_id: str, group_id: str) -> list[dict]:
         return self.get_course_workspace(owner_id, group_id)["materials"]

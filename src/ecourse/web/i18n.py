@@ -111,6 +111,21 @@ EN = {
     "刪除後會立即清除這個帳號在資料庫中的所有資料，包含已保存的校務帳密、登入狀態、所有課程、教材、作業、成績、公告與手動事件，且無法復原。": "This will immediately remove all data associated with this account from the database, including saved school credentials, sessions, courses, materials, assignments, grades, announcements, and manual events. This action cannot be undone.",
     "我了解這項操作無法復原，確定要刪除帳號與所有資料。": "I understand this cannot be undone and want to delete my account and all data.",
     "確認刪除帳號": "Confirm delete account",
+    "還沒有可以統計的課程": "No courses to show yet",
+    "請先到「課程」頁選擇課程資料來源，同步後就會在這裡看到成績。": "Choose a data source on the Courses page first. Grades appear here after the next sync.",
+    "已公布比重": "Published weight", "目前加權得分": "Weighted score so far", "已公布部分平均": "Average of published work",
+    "比重": "Weight", "沒有標示比重": "No weight given", "測驗成績": "Quiz score", "作業成績": "Assignment grade",
+    "這門課沒有可以計算的比重，只列出成績。": "This course has no usable weights, so only the grades are listed.",
+    "還沒有成績的課程": "Courses without grades yet",
+    "老師還沒公布成績。": "No grades have been published.",
+    "成績頁上還沒有成績。": "The grade page has no grades yet.",
+    "學校網站沒有開放這門課的成績頁。": "The school site does not open this course's grade page.",
+    "這次沒有讀到成績頁，下次同步會再試。": "The grade page could not be read this time. The next sync will try again.",
+    "還沒檢查過成績頁，請按「更新課程」。": "The grade page has not been checked yet. Click Refresh courses.",
+    "這次沒有讀到成績頁，以下是之前抓到的成績。": "The grade page could not be read this time. These are the grades read earlier.",
+    "學校網站目前沒有顯示這門課的成績頁，以下是之前抓到的成績。": "The school site is not showing this course's grades right now. These are the grades read earlier.",
+    "eeclass 沒有提供滿分，計算時當成滿分 100。": "eeclass does not give maximum scores, so each is treated as out of 100.",
+    "這裡的計算只供參考，學期成績以學校公布的為準。停用的課程不會列出。": "These figures are estimates; your final grade is the one the school publishes. Disabled courses are not listed.",
 }
 
 

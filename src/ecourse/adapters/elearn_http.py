@@ -41,6 +41,14 @@ class NeedsBrowser(Exception):
     """The page cannot be read over plain HTTP; use the browser instead."""
 
 
+class UnexpectedStatus(NeedsBrowser):
+    """The platform answered, but not with a normal page (e.g. 403)."""
+
+    def __init__(self, status_code: int):
+        super().__init__(f"http_{status_code}")
+        self.status_code = status_code
+
+
 class SessionExpired(Exception):
     pass
 
@@ -272,7 +280,7 @@ class ElearnHttp:
         if final_parsed.hostname not in ALLOWED_HOSTS or final_parsed.hostname != ELEARN_HOST:
             raise NeedsBrowser
         if response.status_code != 200:
-            raise NeedsBrowser
+            raise UnexpectedStatus(response.status_code)
 
         html = response.text
         if not is_challenge_page(html):

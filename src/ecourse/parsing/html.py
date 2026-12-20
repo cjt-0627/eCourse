@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from zoneinfo import ZoneInfo
@@ -140,6 +141,61 @@ def parse_course_content(html: str, base_url: str, platform: str, course_id: str
     return CourseContent(course_id, tuple(found.values()))
 
 
+_SCORE_HEADERS = frozenset({"分數", "成績", "得分", "score", "grade"})
+_LETTER_GRADE = re.compile(r"[A-FX][+-]?")
+_DATE_OR_TIME = re.compile(r"\d\s*[-:年月]\s*\d")
+
+
+_PLAIN_SCORE = re.compile(r"\d+(?:\.\d+)?\s*(?:%|分)?(?:\s*/\s*\d+(?:\.\d+)?\s*分?)?")
+
+
+def labeled_grade(text: str, labels: tuple[str, ...]) -> str | None:
+    """The value of a grade label, ignoring phrases that merely start with it.
+
+    "Score breakdown" and "Grade to pass: 5.00" begin with a grade label but are
+    not grades, so the label must be followed by a colon, a new cell or a new
+    line. After a plain space only a number or a letter grade is accepted.
+    """
+    for label in labels:
+        match = re.search(
+            rf"(?:^|\n)[^\S\n]*{re.escape(label)}(?:[ ]*[:：\t\n]\s*|[ ]+(?=\d|[A-FX][+-]?\s*(?:\n|$)))([^\n]+)",
+            text, re.I,
+        )
+        if match:
+            return match.group(1).strip()
+    return None
+
+
+def eeclass_page_score(text: str, labels: tuple[str, ...]) -> str | None:
+    """A labelled eeclass score; an empty score cell must not yield the next label."""
+    value = (labeled_grade(text, labels) or "").split("\t")[0].strip()
+    return value if _PLAIN_SCORE.fullmatch(value) or _LETTER_GRADE.fullmatch(value) else None
+
+
+def _eeclass_list_score(anchor) -> str | None:
+    """The "分數" cell in the same row as a homework/quiz link.
+
+    Returns None when the list has no such column, and an empty string when the
+    column exists but shows no score yet.
+    """
+    row, table = anchor.find_parent("tr"), anchor.find_parent("table")
+    if row is None or table is None:
+        return None
+    headers = [" ".join(cell.get_text(" ", strip=True).split()).casefold() for cell in table.select("thead th")]
+    column = next((index for index, header in enumerate(headers) if header in _SCORE_HEADERS), None)
+    cells = row.find_all(["td", "th"], recursive=False)
+    if column is None or len(cells) != len(headers):
+        return None
+    value = " ".join(cells[column].get_text(" ", strip=True).split())
+    if _LETTER_GRADE.fullmatch(value):
+        return value
+    # Other text in this column is a state ("尚未批改", "未公布") or a release
+    # date, not a score.
+    if re.search(r"\d", value) and not _DATE_OR_TIME.search(value):
+        return value
+    return ""
+
+
 def parse_eeclass_activity_page(html: str, base_url: str, course_id: str, kind: str) -> tuple[CourseItem, ...]:
     """Parse one authenticated eeclass course list route.
 
@@ -183,7 +239,16 @@ def parse_eeclass_activity_page(html: str, base_url: str, course_id: str, kind: 
         match = re.search(r"/(\d+)/?$", parsed.path)
         if not title or not match:
             continue
-        found.setdefault(match.group(1), CourseItem(match.group(1), kind, title, url))
+        item = found.setdefault(match.group(1), CourseItem(match.group(1), kind, title, url))
+        if kind in {"assignment", "quiz"} and not item.grade_text:
+            # The same link may also appear in a menu, outside the list's table.
+            score = _eeclass_list_score(anchor)
+            if score:
+                found[item.remote_id] = replace(item, grade_text=score, remote_status="graded")
+            elif score is not None and kind == "quiz":
+                # The list is the only place a quiz score is read from, so an
+                # empty cell means it is unpublished or was withdrawn.
+                found[item.remote_id] = replace(item, grade_text="")
     return tuple(found.values())
 
 
@@ -236,14 +301,19 @@ def parse_eeclass_bulletin_date(text: str | None, now: datetime) -> datetime | N
 _UNGRADED_MARKERS = frozenset({"", "-", "--", "不開放", "尚未批改", "未評分", "尚未評分", "not graded", "n/a"})
 
 
-def parse_elearn_gradebook(html: str, base_url: str, course_id: str) -> tuple[CourseItem, ...]:
-    """Extract manual/offline gradebook items (e.g. Midterm/Exam 1) from Moodle's user grade report."""
+def parse_elearn_gradebook(html: str, base_url: str, course_id: str) -> tuple[CourseItem, ...] | None:
+    """Extract manual/offline gradebook items (e.g. Midterm/Exam 1) from Moodle's user grade report.
+
+    Returns None when the page holds no recognisable gradebook, which is not the
+    same as a gradebook without published grades (an empty tuple).
+    """
     soup = BeautifulSoup(html, "html.parser")
     table = soup.select_one("table.user-grade, #region-main table.generaltable, #region-main table")
     if table is None:
-        return ()
+        return None
     gradebook_url = urljoin(base_url, f"/grade/report/user/index.php?id={course_id}")
     items: list[CourseItem] = []
+    recognised = False  # becomes True once a real gradebook row is seen
     for index, row in enumerate(table.select("tbody tr")):
         row_classes = set(row.get("class") or ())
         if "spacer" in row_classes:
@@ -252,6 +322,7 @@ def parse_elearn_gradebook(html: str, base_url: str, course_id: str) -> tuple[Co
         grade_cell = row.select_one("td.column-grade")
         if name_cell is None or grade_cell is None:
             continue
+        recognised = True
         name_classes = set(name_cell.get("class") or ())
         if "category" in name_classes or "baggt" in name_classes:
             continue
@@ -280,26 +351,30 @@ def parse_elearn_gradebook(html: str, base_url: str, course_id: str) -> tuple[Co
             grading_status_text="成績簿",
             status_evidence="gradebook",
         ))
-    return tuple(items)
+    return tuple(items) if recognised else None
 
 
-def parse_eeclass_score_page(html: str, base_url: str, course_id: str) -> tuple[CourseItem, ...]:
-    """Extract published scores (Labs, Quizzes, Midterm, etc.) from eeclass /course/score/<id>."""
+def parse_eeclass_score_page(html: str, base_url: str, course_id: str) -> tuple[CourseItem, ...] | None:
+    """Extract published scores (Labs, Quizzes, Midterm, etc.) from eeclass /course/score/<id>.
+
+    Returns None when the page holds no recognisable score table, which is not
+    the same as a score table without published scores (an empty tuple).
+    """
     soup = BeautifulSoup(html, "html.parser")
     root = soup.select_one("#fs-content, #page-main") or soup
     table = root.select_one("table")
     if table is None:
-        return ()
+        return None
     headers = [" ".join(th.get_text(" ", strip=True).split()) for th in table.select("thead th")]
     if not headers:
         first_row = table.select_one("tr")
         headers = [" ".join(th.get_text(" ", strip=True).split()) for th in first_row.select("th")] if first_row else []
     body_rows = table.select("tbody tr")
     if not headers or not body_rows:
-        return ()
+        return None
     cells = [" ".join(cell.get_text(" ", strip=True).split()) for cell in body_rows[0].select("th, td")]
     if len(cells) < 2:
-        return ()
+        return None
     score_url = urljoin(base_url, f"/course/score/{course_id}")
     skip_headers = {"姓名", "name", "等級", "等第", "學期等級", "grade", "letter grade"}
     items: list[CourseItem] = []
