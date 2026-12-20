@@ -42,12 +42,17 @@ button.danger:disabled { opacity: .45; cursor: not-allowed; }
 
 .grade-course > header h2 a { color: inherit; text-decoration: none; }
 .grade-course > header h2 a:hover { text-decoration: underline; }
-.grade-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; margin: .25rem 0 1rem; }
+.grade-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; margin: .25rem 0 .75rem; }
 .grade-summary > div { padding: .8rem 1rem; border-radius: 12px; background: var(--soft); }
 .grade-summary dt { color: var(--muted); font-size: .8rem; }
 .grade-summary dd { margin: .2rem 0 0; font-size: 1.35rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .grade-summary dd small { color: var(--muted); font-size: .85rem; font-weight: 400; }
 .grade-course .grade { font-variant-numeric: tabular-nums; }
+.grade-details > summary { display: flex; align-items: center; gap: .6rem; padding: .7rem 0; cursor: pointer; font-weight: 600; list-style: none; }
+.grade-details > summary::-webkit-details-marker { display: none; }
+.grade-details > summary small { color: var(--muted); font-weight: 400; }
+.grade-details > summary::after { content: ""; width: .5rem; height: .5rem; margin: -.2rem .3rem 0 auto; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.grade-details[open] > summary::after { margin-top: .2rem; transform: rotate(225deg); }
 .grade-stale { margin: 0 0 .9rem; padding: .7rem .9rem; border-radius: 10px; background: var(--warning-bg); font-size: .86rem; }
 @media (max-width: 540px) {
   .grade-summary { grid-template-columns: 1fr; gap: .5rem; }

@@ -407,9 +407,15 @@ def test_grades_page_shows_every_course(web):  # noqa: F811
     assert re.search(r"已公布部分平均</dt><dd>83.33", weighted)
     assert weighted.index("Midterm") < weighted.index("Lab1") and "比重 20%" in weighted
     assert f'href="/courses/{groups["weighted"]}/grades"' in weighted and "這次沒有讀到" not in weighted
+    # Only the summary is visible at first: every score sits in a closed <details>.
+    before, details = weighted.split('<details class="grade-details">')
+    assert "已公布部分平均" in before and 'class="grade"' not in before
+    assert re.search(r"成績明細</span><small>2 項</small></summary>", details)
+    assert details.index("</summary>") < details.index("Midterm") < details.index("Lab1") < details.index("</details>")
+    assert page.count('<details class="grade-details">') == 3  # one per course with grades, all closed
 
     stale = section(page, "線性代數")
-    assert "77" in stale and "以下是之前抓到的成績" in stale and "只列出成績" in stale
+    assert "77" in stale and "以下是之前抓到的成績" in stale and "沒有可以計算的比重" in stale
     homework = section(page, "機率")
     assert "Completed" in homework and "作業成績" in homework and "HW2" not in homework
     assert re.search(r"期中測驗</strong></a><small>測驗成績</small></div><span class=\"grade\">88<", homework)

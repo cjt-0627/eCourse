@@ -17,10 +17,13 @@
     <div><dt>{{ t('目前加權得分') }}</dt><dd>{{ course.summary.earned }} <small>/ {{ course.summary.published_weight }}</small></dd></div>
     <div><dt>{{ t('已公布部分平均') }}</dt><dd>{{ course.summary.average }}</dd></div>
   </dl>
-  {% else %}<p class="fine">{{ t('這門課沒有可以計算的比重，只列出成績。') }}</p>{% endif %}
+  {% else %}<p class="fine">{{ t('這門課沒有可以計算的比重，展開明細可以看各項成績。') }}</p>{% endif %}
+  <details class="grade-details">
+  <summary><span>{{ t('成績明細') }}</span><small>{{ course.rows|length }} {{ t('項') }}</small></summary>
   {% for row in course.rows %}
   <article class="row"><div><a href="/items/{{ row.id }}?back=/grades"><strong>{{ row.name }}</strong></a><small>{% if row.from_coursework %}{{ t('測驗成績') if row.kind == 'quiz' else t('作業成績') }}{% elif row.weight_text %}{{ t('比重') }} {{ row.weight_text }}%{% else %}{{ t('沒有標示比重') }}{% endif %}</small></div><span class="grade">{{ row.grade_text }}</span></article>
   {% endfor %}
+  </details>
 </section>
 {% endfor %}
 {% if waiting %}
