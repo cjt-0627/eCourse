@@ -4,12 +4,15 @@
 """
 from __future__ import annotations
 
+import math
 import re
 
 # 背景程序把「這門課的成績頁讀取結果」存在 sync_scopes，用這個名稱跟課程內容的紀錄分開。
 GRADE_SCOPE = "course_grades"
 # 校方沒有提供滿分時（eeclass 都沒有），當成滿分 100 計算。
 DEFAULT_MAXIMUM = 100.0
+# 目標試算的拉桿一開始停在幾分。
+DEFAULT_TARGET = 80
 
 # 例如「Midterm (15%)」：抓出名稱「Midterm」和比重「15」。
 _WEIGHT_PATTERN = re.compile(r"^(.*?)\s*[(（]\s*(\d+(?:\.\d+)?)\s*[%％]\s*[)）]$")
@@ -44,6 +47,14 @@ def format_number(value: float) -> str:
     """最多留兩位小數，並去掉多餘的 0：45.00 顯示成 45。"""
     text = f"{value:.2f}"
     return text.rstrip("0").rstrip(".")
+
+
+def score_percent(score: tuple[float, float, bool] | None) -> str | None:
+    """明細長條的長度（0 到 100）；不是數字的成績沒有長條，回傳 None。"""
+    if score is None:
+        return None
+    value, maximum, _assumed = score
+    return format_number(min(value / maximum, 1.0) * 100)  # 加分超過滿分時，長條最多畫到底
 
 
 def page_position(remote_id: str) -> int:
@@ -83,10 +94,41 @@ def build_rows(items: list[dict]) -> list[dict]:
             "weight_text": format_number(weight) if weight is not None else None,
             "grade_text": item["grade_text"],
             "score": parse_score(item["grade_text"]),
+            "percent": score_percent(parse_score(item["grade_text"])),
             "kind": item.get("kind"),
             "from_coursework": is_coursework,
         })
     return rows
+
+
+def build_progress(published_weight: float, earned: float, has_text_grade: bool) -> dict:
+    """總分進度條要用的數字：已拿到、已失去、還沒公布，以及目標試算的範圍。"""
+    got = round(earned, 2)  # 已拿到的分數
+    lost = max(0.0, round(published_weight, 2) - got)  # 已失去的分數；有加分時不會變成負的
+    remaining = max(0.0, 100.0 - round(published_weight, 2))  # 還沒公布的比重
+    scale = max(100.0, got + lost + remaining)  # 整條代表幾分；加分讓總和超過 100 時才會變大
+
+    segments = []  # 由左到右的每一段，start 和 width 都是百分比
+    start = 0.0  # 下一段從哪裡開始
+    for kind, size in (("earned", got), ("lost", lost), ("remaining", remaining)):
+        if size <= 0:
+            continue
+        segments.append({"kind": kind, "start": format_number(start), "width": format_number(size / scale * 100)})
+        start += size / scale * 100
+
+    target = None  # 目標試算；成績全部公布，或已經拿滿 100 分時就不需要
+    lowest = math.ceil(got)  # 拉桿的最小值：已經到手的分數不用再當目標
+    if remaining > 0 and lowest < 100:
+        target = {"lowest": lowest, "default": max(lowest, DEFAULT_TARGET), "best": format_number(got + remaining)}
+    return {
+        "earned": format_number(got),
+        "lost": format_number(lost),
+        "remaining": format_number(remaining),
+        "scale": format_number(scale),
+        "segments": segments,
+        "target": target,
+        "has_text_grade": has_text_grade,
+    }
 
 
 def summarize(rows: list[dict]) -> dict | None:
@@ -94,9 +136,13 @@ def summarize(rows: list[dict]) -> dict | None:
     published_weight = 0.0  # 已公布的比重總和
     earned = 0.0  # 目前拿到的加權分數
     assumed_maximum = False  # 有沒有用到「滿分 100」的假設
+    has_text_grade = False  # 有沒有「有比重但成績不是數字」的項目
     for row in rows:
-        if not row["weight"] or row["score"] is None:
-            continue  # 沒寫比重、比重是 0，或成績不是數字，都不列入計算
+        if not row["weight"]:
+            continue  # 沒寫比重，或比重是 0，都不列入計算
+        if row["score"] is None:
+            has_text_grade = True
+            continue  # 成績不是數字，沒辦法換算
         score, maximum, assumed = row["score"]
         published_weight += row["weight"]
         earned += row["weight"] * score / maximum
@@ -109,4 +155,5 @@ def summarize(rows: list[dict]) -> dict | None:
         "earned": format_number(earned),
         "average": format_number(earned / published_weight * 100),
         "assumed_maximum": assumed_maximum,
+        "progress": build_progress(published_weight, earned, has_text_grade),
     }

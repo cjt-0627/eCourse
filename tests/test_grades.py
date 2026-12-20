@@ -61,12 +61,48 @@ def test_summary_counts_only_weighted_numeric_grades():
         grade("Lab2 (0%)", "100", 1), grade("總成績", "99", 5),
     ])
     assert [row["name"] for row in rows] == ["Lab2", "Lab10", "Midterm", "Final", "總成績"]  # school page order
-    assert summarize(rows) == {"published_weight": "30", "earned": "25", "average": "83.33", "assumed_maximum": True}
+    summary = summarize(rows)
+    assert summary.pop("progress")["has_text_grade"]  # the Final has a weight but "A" cannot be converted
+    assert summary == {"published_weight": "30", "earned": "25", "average": "83.33", "assumed_maximum": True}
 
 
 def test_summary_uses_the_published_maximum():
     summary = summarize(build_rows([grade("Exam (50%)", "100 / 200")]))
+    assert not summary.pop("progress")["has_text_grade"]
     assert summary == {"published_weight": "50", "earned": "25", "average": "50", "assumed_maximum": False}
+
+
+def progress(*items):
+    return summarize(build_rows([grade(title, text, position) for position, (title, text) in enumerate(items, 1)]))["progress"]
+
+
+def test_progress_bar_splits_the_total_into_earned_lost_and_remaining():
+    bar = progress(("Lab1 (5%)", "95"), ("Lab2 (5%)", "88"), ("Midterm (35%)", "81"))
+    assert (bar["earned"], bar["lost"], bar["remaining"], bar["scale"]) == ("37.5", "7.5", "55", "100")
+    assert bar["segments"] == [
+        {"kind": "earned", "start": "0", "width": "37.5"}, {"kind": "lost", "start": "37.5", "width": "7.5"},
+        {"kind": "remaining", "start": "45", "width": "55"},
+    ]
+    assert bar["target"] == {"lowest": 38, "default": 80, "best": "92.5"}
+
+
+def test_progress_bar_edges():
+    kinds = lambda bar: [segment["kind"] for segment in bar["segments"]]
+    nothing_lost = progress(("Exam (40%)", "100"))
+    assert kinds(nothing_lost) == ["earned", "remaining"] and nothing_lost["lost"] == "0"
+    assert kinds(progress(("Exam (40%)", "0"))) == ["lost", "remaining"]
+    finished = progress(("Exam (40%)", "90"), ("Final (60%)", "90"))
+    assert kinds(finished) == ["earned", "lost"] and finished["target"] is None  # nothing left to plan
+    ahead = progress(("Exam (95%)", "100"))
+    assert ahead["target"] == {"lowest": 95, "default": 95, "best": "100"}  # the slider never starts below what is earned
+    bonus = progress(("Exam (50%)", "120"))
+    assert (bonus["earned"], bonus["lost"], bonus["remaining"], bonus["scale"]) == ("60", "0", "50", "110")
+    assert sum(float(segment["width"]) for segment in bonus["segments"]) == pytest.approx(100, abs=.02)
+
+
+@pytest.mark.parametrize(("text", "percent"), [("85", "85"), ("170.00 / 200", "85"), ("0", "0"), ("120", "100"), ("A-", None), ("Completed", None)])
+def test_each_row_has_a_bar_length_only_for_numbers(text, percent):
+    assert build_rows([grade("Lab", text)])[0]["percent"] == percent
 
 
 def test_no_summary_without_usable_weights():
@@ -418,14 +454,25 @@ def test_grades_page_shows_every_course(web):  # noqa: F811
     assert "77" in stale and "以下是之前抓到的成績" in stale and "沒有可以計算的比重" in stale
     homework = section(page, "機率")
     assert "Completed" in homework and "作業成績" in homework and "HW2" not in homework
-    assert re.search(r"期中測驗</strong></a><small>測驗成績</small></div><span class=\"grade\">88<", homework)
+    assert re.search(r"期中測驗</strong></a><small>測驗成績</small></div><svg class=\"grade-meter\".*?width=\"88%\".*?</svg><span class=\"grade\">88<", homework)
+    assert re.search(r"作業成績</small></div><span class=\"grade\">Completed<", homework)  # text grades have no bar
+    assert "grade-progress" not in homework and "data-grade-goal" not in homework  # no weights, no total
     assert "之前抓到的成績" not in homework  # nothing here came from the closed grade page
 
     waiting = section(page, "還沒有成績的課程")
     for name, message in (("歷史", "老師還沒公布成績"), ("體育", "沒有開放這門課的成績頁"), ("化學", "這次沒有讀到成績頁"), ("物理", "還沒檢查過成績頁")):
         assert re.search(f"{name}</strong></a><small>[^<]*{message}", waiting)
     assert "停用課" not in page and "不該出現" not in page
-    assert "當成滿分 100" in page
+    assert "當成滿分 100" in page and "比重加起來是 100%" in page
+
+    assert re.search(r'<rect class="earned" x="0%" width="25%"', weighted) and re.search(r'<rect class="remaining" x="30%" width="70%"', weighted)
+    for label in ("已拿到 25<", "已失去 5<", "還沒公布 70<"):
+        assert f"</i>{label}" in weighted  # the numbers are readable without the colours
+    assert 'data-earned="25" data-remaining="70" data-scale="100" data-best="95" hidden' in weighted
+    assert "還沒公布的成績，平均要 {needed} 分" in weighted  # grades.js fills in the numbers
+    assert 'min="25" max="100" step="1" value="80"' in weighted
+    assert 'style="' not in page  # inline styles are blocked by the content security policy
+    assert '<script src="/static/grades.js" defer>' in page and client.get("/static/grades.js").status_code == 200
 
 
 def test_grade_detail_returns_to_the_grades_page(web):  # noqa: F811
@@ -452,6 +499,7 @@ def test_grades_page_is_private_to_its_owner_and_translated(web):  # noqa: F811
     client.put("/api/v1/settings/language", headers=headers, json={"locale": "en"})
     page = client.get("/grades").text
     assert "Published weight" in page and "Courses without grades yet" in page
+    assert "Your unpublished grades need to average {needed}" in page and "還沒公布的成績" not in page
     visible = re.sub(r"<[^>]+>", " ", page[page.index("<main>"):page.index("</main>")])
     for name in ("作業系統", "線性代數", "機率", "歷史", "體育", "化學", "物理", "期中考", "期中測驗"):
         visible = visible.replace(name, "")

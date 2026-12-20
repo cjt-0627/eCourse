@@ -48,6 +48,36 @@ button.danger:disabled { opacity: .45; cursor: not-allowed; }
 .grade-summary dd { margin: .2rem 0 0; font-size: 1.35rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .grade-summary dd small { color: var(--muted); font-size: .85rem; font-weight: 400; }
 .grade-course .grade { font-variant-numeric: tabular-nums; }
+:root { --chart-earned: var(--success); --chart-lost: #a6a6a6; --chart-rest: #e2e2e2; }
+:root[data-theme="dark"] { --chart-lost: #6e6e73; --chart-rest: #333; }
+.grade-course svg .earned { fill: var(--chart-earned); }
+.grade-course svg .lost { fill: var(--chart-lost); }
+.grade-course svg .remaining, .grade-course svg .track { fill: var(--chart-rest); }
+.grade-progress { position: relative; margin: 1.1rem 0 .7rem; }
+.grade-progress.has-target { margin-top: 2.3rem; }
+.grade-bar { display: block; width: 100%; height: 22px; border-radius: 0 4px 4px 0; }
+.grade-bar line { stroke: var(--paper); stroke-width: 2; }
+.grade-target { position: absolute; top: -6px; bottom: -6px; border-left: 2px dashed var(--ink); pointer-events: none; }
+.grade-target span { position: absolute; bottom: 100%; left: 0; transform: translateX(-50%); white-space: nowrap; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.grade-target.near-start span { transform: translateX(-10%); }
+.grade-target.near-end span { transform: translateX(-90%); }
+.grade-legend { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; margin: 0 0 .9rem; padding: 0; list-style: none; color: var(--muted); font-size: .86rem; font-variant-numeric: tabular-nums; }
+.grade-legend i { display: inline-block; width: 10px; height: 10px; margin-right: .4rem; border-radius: 2px; }
+.grade-legend .earned { background: var(--chart-earned); }
+.grade-legend .lost { background: var(--chart-lost); }
+.grade-legend .remaining { background: var(--chart-rest); }
+.grade-goal { margin: 0 0 .6rem; padding: .8rem 0; border: solid var(--line); border-width: 1px 0; }
+.grade-goal label { display: flex; align-items: center; gap: .9rem; }
+.grade-goal label span { flex: none; color: var(--muted); font-size: .86rem; }
+.grade-goal input { flex: 1; min-width: 0; padding: 0; border: 0; background: none; accent-color: var(--green); }
+.grade-goal output { min-width: 2.2rem; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.grade-goal p { margin: .4rem 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.grade-goal small { display: block; color: var(--muted); font-size: .86rem; font-variant-numeric: tabular-nums; }
+.grade-rows { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto; column-gap: 1.2rem; }
+.grade-rows > .row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+.grade-rows > .row:first-child { border-top: 0; }
+.grade-rows .grade { grid-column: 3; justify-self: end; }
+.grade-meter { display: block; width: 100%; height: 10px; border-radius: 0 4px 4px 0; }
 .grade-details > summary { display: flex; align-items: center; gap: .6rem; padding: .7rem 0; cursor: pointer; font-weight: 600; list-style: none; }
 .grade-details > summary::-webkit-details-marker { display: none; }
 .grade-details > summary small { color: var(--muted); font-weight: 400; }
@@ -58,5 +88,7 @@ button.danger:disabled { opacity: .45; cursor: not-allowed; }
   .grade-summary { grid-template-columns: 1fr; gap: .5rem; }
   .grade-summary > div { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; padding: .6rem .8rem; }
   .grade-summary dd { margin: 0; font-size: 1.1rem; }
-  .grade-course .row { flex-wrap: nowrap; }
+  .grade-rows { grid-template-columns: minmax(0, 1fr) auto; }
+  .grade-rows .grade { grid-column: 2; grid-row: 1; }
+  .grade-meter { grid-column: 1 / -1; grid-row: 2; }
 }

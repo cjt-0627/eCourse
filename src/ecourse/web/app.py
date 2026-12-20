@@ -785,6 +785,7 @@ def create_app(settings=None) -> FastAPI:
         graded = []  # 已經有成績的課程
         waiting = []  # 還沒有成績的課程
         assumed_maximum = False  # 有沒有任何一門課用到「滿分 100」的假設
+        has_summary = False  # 有沒有任何一門課畫得出總分進度條
         for course in courses:
             if course["rows"]:
                 # 這次沒看到成績頁，但還留著以前從成績頁抓到的成績，要提醒使用者可能過期。
@@ -796,9 +797,11 @@ def create_app(settings=None) -> FastAPI:
             else:
                 course["scan_message"] = GRADE_SCAN_MESSAGES.get(course["scan_state"], GRADE_SCAN_MESSAGES[None])
                 waiting.append(course)
-            if course["summary"] and course["summary"]["assumed_maximum"]:
-                assumed_maximum = True
-        return {"graded": graded, "waiting": waiting, "assumed_maximum": assumed_maximum}
+            if course["summary"]:
+                has_summary = True
+                if course["summary"]["assumed_maximum"]:
+                    assumed_maximum = True
+        return {"graded": graded, "waiting": waiting, "assumed_maximum": assumed_maximum, "has_summary": has_summary}
 
     def dashboard_data(owner_id):
         value = service.dashboard(owner_id)
