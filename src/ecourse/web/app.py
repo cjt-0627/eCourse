@@ -8,7 +8,7 @@ import uuid
 from collections import defaultdict, deque
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -47,6 +47,14 @@ SYNC_STATE_LABELS = {
     "queued": "等待中", "running": "同步中", "waiting_user": "等待驗證",
     "succeeded": "成功", "partial": "部分完成", "failed": "失敗", "cancelled": "已取消",
 }
+# Why a course on the grades page has nothing to show, by SyncScope grade state.
+GRADE_SCAN_MESSAGES = {
+    "read": "老師還沒公布成績。",
+    "empty": "成績頁上還沒有成績。",
+    "closed": "學校網站沒有開放這門課的成績頁。",
+    "failed": "這次沒有讀到成績頁，下次同步會再試。",
+    None: "還沒檢查過成績頁，請按「更新課程」。",
+}
 COURSE_SECTION_TITLES = {
     "materials": "教材", "assignments": "作業與測驗", "grades": "成績",
     "announcements": "公告", "settings": "課程設定",
@@ -73,6 +81,8 @@ def _parse_safe_back(raw: str | None) -> tuple[str, str, str] | None:
         return (href, "待辦", "todos")
     if path == "/courses":
         return ("/courses", "全部課程", "courses")
+    if path == "/grades":
+        return ("/grades", "成績", "grades")
     segments = [seg for seg in path.split("/") if seg]
     if (
         len(segments) == 3
@@ -142,6 +152,19 @@ class CourseSelectionBody(BaseModel):
     source_id: str
     selection_state: str
     expected_version: int = Field(ge=1)
+
+
+class GradeEditBody(BaseModel):
+    key: str | None = Field(default=None, max_length=560)  # 項目代號；null 代表這是新增的項目
+    name: str | None = Field(default=None, max_length=100)  # 只有新增的項目需要
+    grade: str | None = Field(default=None, max_length=40)  # 留白代表用學校的成績
+    weight: Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)] | None = None  # 留白代表用學校的比重
+    school_grade: str | None = Field(default=None, max_length=1000)  # 使用者改的當時看到的學校成績
+
+
+class GradeEditsBody(BaseModel):
+    items: list[GradeEditBody] = Field(default=[], max_length=200)
+    removed: list[str] = Field(default=[], max_length=200)  # 要刪除的自己新增的項目
 
 
 class ManualEventBody(BaseModel):
@@ -542,6 +565,13 @@ def create_app(settings=None) -> FastAPI:
         if body.selection_state not in {"selected", "disabled", "pending", "none"}: raise HTTPException(422, "validation_error")
         return _data(request, service.set_course_selection(auth[0].id, course_id, body.source_id, body.selection_state, body.expected_version))
 
+    @app.put("/api/v1/courses/{course_id}/grade-edits")
+    def grade_edits(course_id: str, body: GradeEditsBody, request: Request, auth=Depends(require_write)):
+        items = []  # 每一項轉成字典，service 不需要認識 pydantic
+        for item in body.items:
+            items.append(item.model_dump())
+        return _data(request, service.save_grade_edits(auth[0].id, course_id, items, body.removed))
+
     @app.get("/api/v1/items")
     def items(request: Request, user=Depends(owner)):
         allowed = {"type", "course", "platform", "status", "from", "to", "q", "cursor"}
@@ -770,6 +800,40 @@ def create_app(settings=None) -> FastAPI:
         courses = _apply_course_order(service.list_courses(owner_id), owner_id, request.cookies.get(COURSE_ORDER_COOKIE))
         return {"courses": courses}
 
+    def grades_data(owner_id, request: Request):
+        courses = _apply_course_order(service.list_grades(owner_id), owner_id, request.cookies.get(COURSE_ORDER_COOKIE))
+        graded = []  # 已經有成績的課程
+        waiting = []  # 還沒有成績的課程
+        assumed_maximum = False  # 有沒有任何一門課用到「滿分 100」的假設
+        has_summary = False  # 有沒有任何一門課畫得出總分進度條
+        for course in courses:
+            has_content = False  # 有沒有值得列在上面的內容：分數、比重，或自己新增的項目
+            weighted = False  # 有沒有任何一項有比重
+            scored = False  # 有比重的項目裡，有沒有任何一項已經有分數
+            for row in course["rows"]:
+                if row["grade_text"] or row["weight"] or row["added"]:
+                    has_content = True
+                if row["weight"]:
+                    weighted = True
+                    if row["grade_text"]:
+                        scored = True
+            course["no_scores_yet"] = weighted and not scored
+            if has_content:
+                # 這次沒看到成績頁，但還留著以前從成績頁抓到的成績，要提醒使用者可能過期。
+                course["stale"] = False
+                for row in course["rows"]:
+                    if not row["from_coursework"] and not row["added"] and course["scan_state"] in {"failed", "closed", "empty"}:
+                        course["stale"] = True
+                graded.append(course)
+            else:
+                course["scan_message"] = GRADE_SCAN_MESSAGES.get(course["scan_state"], GRADE_SCAN_MESSAGES[None])
+                waiting.append(course)
+            if course["summary"]:
+                has_summary = True
+                if course["summary"]["assumed_maximum"]:
+                    assumed_maximum = True
+        return {"graded": graded, "waiting": waiting, "assumed_maximum": assumed_maximum, "has_summary": has_summary}
+
     def dashboard_data(owner_id):
         value = service.dashboard(owner_id)
         labels = {"not_connected": "尚未連接", "authenticating": "正在登入，自動辨識驗證碼中", "challenge_required": "自動辨識未完成，請輸入驗證碼", "connected": "已登入", "credentials_invalid": "帳密不正確", "temporarily_unavailable": "平台暫時無法使用", "expired": "登入已過期", "partial": "部分完成"}
@@ -831,6 +895,7 @@ def create_app(settings=None) -> FastAPI:
     app.add_api_route("/", page("dashboard.html", "總覽", "dashboard", dashboard_data), methods=["GET"])
     app.add_api_route("/todos", page("todos.html", "待辦", "todos", todo_data, pass_request=True), methods=["GET"])
     app.add_api_route("/courses", page("courses.html", "課程", "courses", courses_data, pass_request=True), methods=["GET"])
+    app.add_api_route("/grades", page("grades.html", "成績", "grades", grades_data, pass_request=True), methods=["GET"])
     app.add_api_route("/settings/connections", page("connections.html", "連接設定", "settings", connection_data), methods=["GET"])
     app.add_api_route("/settings/appearance", page("appearance.html", "外觀設定", "settings", lambda oid: {}), methods=["GET"])
     app.add_api_route("/status", page("status.html", "系統狀態", "settings", status_data), methods=["GET"])

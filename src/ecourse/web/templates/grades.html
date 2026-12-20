@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block action %}<button data-action="sync">{{ t('更新課程') }}</button>{% endblock %}
+{% block content %}
+{% set graded=data.get('graded',[]) %}
+{% set waiting=data.get('waiting',[]) %}
+{% macro name(course) %}{{ course_name(course.get('display_name'), course.get('course_code')) or t('未命名課程') }}{% endmacro %}
+{% macro edit_dialog(course) %}
+  <dialog id="edit-{{ course.id }}" class="grade-edits" aria-labelledby="edit-title-{{ course.id }}">
+    <form data-path="/api/v1/courses/{{ course.id }}/grade-edits" data-saved="{{ t('成績已儲存。') }}" autocomplete="off">
+      <header><h2 id="edit-title-{{ course.id }}">{{ t('編輯成績') }}</h2><button type="button" class="secondary" data-close>{{ t('取消') }}</button></header>
+      <p class="muted">{{ name(course) }}</p>
+      <div class="grade-edit-list">
+        <div class="grade-edit-row grade-edit-head" aria-hidden="true"><span></span><span>{{ t('成績') }}</span><span>{{ t('比重') }}</span></div>
+        {% for row in course.rows %}
+        <div class="grade-edit-row" data-row data-key="{{ row.key }}" data-school-grade="{{ row.school_grade_text or '' }}" data-school-weight="{{ row.school_weight_text or '' }}" data-seen-grade="{{ row.seen_grade_text or '' }}">
+          <div><strong>{{ row.name }}</strong>
+            {% if row.added %}<small>{{ t('自己新增') }} · <button type="button" class="link" data-remove>{{ t('刪除') }}</button></small>
+            {% else %}<small data-school-line hidden>{{ t('學校：') }}{{ row.school_grade_text or t('還沒有成績') }} · {% if row.school_weight_text %}{{ t('比重') }} {{ row.school_weight_text }}%{% else %}{{ t('沒有標示比重') }}{% endif %} · <button type="button" class="link" data-restore>{{ t('改回學校的') }}</button></small>{% endif %}
+          </div>
+          {{ edit_inputs(row.name, row.custom_grade_text, row.school_grade_text, row.custom_weight_text, row.school_weight_text) }}
+        </div>
+        {% endfor %}
+      </div>
+      <button type="button" class="link grade-edit-add" data-add>{{ t('＋ 新增項目') }}</button>
+      <div class="grade-edit-end">
+      <p class="grade-edit-total" aria-live="polite" data-total="{{ t('比重合計 {value}%') }}" data-over="{{ t('比重合計 {value}%，超過 100% 了') }}"></p>
+      <p class="grade-edit-error" role="alert" hidden></p>
+      <footer>{% if course.rows|rejectattr('added')|list %}<button type="button" class="link" data-restore-all>{{ t('全部改回學校的') }}</button>{% else %}<span></span>{% endif %}<button type="submit">{{ t('儲存') }}</button></footer>
+      </div>
+      <template>
+        <div class="grade-edit-row" data-row>
+          <div><input type="text" maxlength="100" data-name placeholder="{{ t('項目名稱，例如期末報告') }}" aria-label="{{ t('項目名稱') }}"><small>{{ t('自己新增') }} · <button type="button" class="link" data-remove>{{ t('刪除') }}</button></small></div>
+          {{ edit_inputs(t('新項目')) }}
+        </div>
+      </template>
+    </form>
+  </dialog>
+{% endmacro %}
+{% macro edit_inputs(label, grade='', school_grade='', weight='', school_weight='') %}
+          <input type="text" maxlength="40" inputmode="decimal" data-grade value="{{ grade or '' }}" placeholder="{{ school_grade or '' }}" aria-label="{{ label }} {{ t('成績') }}" pattern="\s*\d+(\.\d+)?\s*(分|%|％)?(\s*\/\s*\d+(\.\d+)?\s*分?)?\s*" title="{{ t('成績請填數字，例如 83 或 43/50。') }}">
+          <span><input type="number" min="0" max="100" step="any" inputmode="decimal" data-weight value="{{ weight or '' }}" placeholder="{{ school_weight or '' }}" aria-label="{{ label }} {{ t('比重') }}">%</span>
+{% endmacro %}
+{% if not graded and not waiting %}
+<div class="empty"><h2>{{ t('還沒有可以統計的課程') }}</h2><p>{{ t('請先到「課程」頁選擇課程資料來源，同步後就會在這裡看到成績。') }}</p><a class="button" href="/courses">{{ t('全部課程') }}</a></div>
+{% endif %}
+{% for course in graded %}
+<section class="panel course-section grade-course" aria-labelledby="grades-{{ course.id }}">
+  <header><h2 id="grades-{{ course.id }}"><a href="/courses/{{ course.id }}/grades">{{ name(course) }}</a></h2><button type="button" class="link" data-edit="edit-{{ course.id }}">{{ t('編輯成績') }}</button></header>
+  {% if course.stale %}<p class="grade-stale">{% if course.scan_state == 'failed' %}{{ t('這次沒有讀到成績頁，以下是之前抓到的成績。') }}{% else %}{{ t('學校網站目前沒有顯示這門課的成績頁，以下是之前抓到的成績。') }}{% endif %}</p>{% endif %}
+  {% for row in course.rows if row.school_changed %}
+  <div class="grade-changed" data-path="/api/v1/courses/{{ course.id }}/grade-edits" data-key="{{ row.key }}" data-mine="{{ row.custom_grade_text }}" data-weight="{{ row.custom_weight_text or '' }}" data-school-grade="{{ row.school_grade_text }}" data-saved="{{ t('成績已儲存。') }}">
+    <p><strong>{{ row.name }}</strong>{{ t('：學校的成績已更新為 {school}，你填的是 {mine}。').replace('{school}', row.school_grade_text).replace('{mine}', row.custom_grade_text) }}</p>
+    <button type="button" class="secondary" data-choose="school">{{ t('改用學校的') }}</button><button type="button" class="secondary" data-choose="mine">{{ t('保留我填的') }}</button>
+  </div>
+  {% endfor %}
+  {% if course.summary %}
+  <dl class="grade-summary">
+    <div><dt>{{ t('已公布成績比重') }}</dt><dd>{{ course.summary.published_weight }}%</dd></div>
+    <div><dt>{{ t('目前加權得分') }}</dt><dd>{{ course.summary.earned }} <small>/ {{ course.summary.published_weight }}</small></dd></div>
+    <div><dt>{{ t('已公布部分平均') }}</dt><dd>{{ course.summary.average }}</dd></div>
+  </dl>
+  {% set progress=course.summary.progress %}
+  {% set remaining_label=t('還沒公布或不是數字') if progress.has_text_grade else t('還沒公布') %}
+  {% set labels={'earned': t('已拿到'), 'lost': t('已失去'), 'remaining': remaining_label} %}
+  <div class="grade-progress">
+    <svg class="grade-bar" role="img" aria-label="{{ labels.earned }} {{ progress.earned }}, {{ labels.lost }} {{ progress.lost }}, {{ labels.remaining }} {{ progress.remaining }}">
+      {% for segment in progress.segments %}<rect class="{{ segment.kind }}" x="{{ segment.start }}%" width="{{ segment.width }}%" height="100%"><title>{{ labels[segment.kind] }} {{ progress[segment.kind] }}</title></rect>{% endfor %}
+      {% for segment in progress.segments[1:] %}<line x1="{{ segment.start }}%" x2="{{ segment.start }}%" y1="0" y2="100%"/>{% endfor %}
+    </svg>
+    <div class="grade-target" aria-hidden="true" hidden><span>{{ t('目標') }} <b></b></span></div>
+  </div>
+  <ul class="grade-legend">{% for kind in ('earned', 'lost', 'remaining') %}<li><i class="{{ kind }}"></i>{{ labels[kind] }} {{ progress[kind] }}</li>{% endfor %}</ul>
+  {% if progress.target %}
+  <div class="grade-goal" data-grade-goal data-earned="{{ progress.earned }}" data-remaining="{{ progress.remaining }}" data-scale="{{ progress.scale }}" data-best="{{ progress.target.best }}" hidden>
+    <label><span>{{ t('目標總分') }}</span><input type="range" min="{{ progress.target.lowest }}" max="100" step="1" value="{{ progress.target.default }}" autocomplete="off"><output></output></label>
+    <p aria-live="polite" data-message data-reachable="{{ t('還沒公布的成績，平均要 {needed} 分') }}" data-unreachable="{{ t('拿不到 {target} 分，剩下的全部滿分，總分最高是 {best} 分') }}"></p>
+    <small data-detail="{{ t('這些成績佔總分 {weight}%，還要再拿 {points} 分，總分才會到 {target} 分。') }}"></small>
+  </div>
+  {% endif %}
+  {% elif course.no_scores_yet %}<p class="fine">{{ t('還沒有公布分數，公布後就會開始計算總分。') }}</p>{% else %}<p class="fine">{{ t('這門課沒有可以計算的比重，按「編輯成績」填上就能看到總分進度和目標試算。') }}</p>{% endif %}
+  <details class="grade-details">
+  <summary><span>{{ t('成績明細') }}</span><small>{{ course.rows|length }} {{ t('項') }}</small></summary>
+  <div class="grade-rows">
+  {% for row in course.rows %}
+  {% set notes=[] %}
+  {% if row.added %}{% set _=notes.append(t('自己新增')) %}{% elif row.from_coursework %}{% set _=notes.append((t('測驗成績') if row.kind == 'quiz' else t('作業成績')) if row.grade_text else (t('測驗') if row.kind == 'quiz' else t('作業'))) %}{% endif %}
+  {% if row.added and row.weight_text %}{% set _=notes.append(t('比重') ~ ' ' ~ row.weight_text ~ '%') %}
+  {% elif row.custom_weight_text %}{% set _=notes.append(t('自己填的比重') ~ ' ' ~ row.weight_text ~ '%') %}
+  {% elif row.weight_text %}{% set _=notes.append(t('比重') ~ ' ' ~ row.weight_text ~ '%') %}
+  {% elif not row.from_coursework %}{% set _=notes.append(t('沒有標示比重')) %}{% endif %}
+  {% if row.custom_grade_text and not row.added %}{% set _=notes.append(t('自己改的成績，學校是') ~ ' ' ~ row.school_grade_text if row.school_grade_text else t('自己填的成績')) %}{% endif %}
+  <article class="row"><div>{% if row.id %}<a href="/items/{{ row.id }}?back=/grades"><strong>{{ row.name }}</strong></a>{% else %}<strong>{{ row.name }}</strong>{% endif %}<small>{{ notes|join(' · ') }}</small></div>{% if row.percent is not none %}<svg class="grade-meter" aria-hidden="true"><rect class="track" width="100%" height="100%"/><rect class="earned" width="{{ row.percent }}%" height="100%"/></svg>{% endif %}{% if row.grade_text %}<span class="grade">{{ row.grade_text }}</span>{% else %}<small class="grade-missing">{{ t('還沒有成績') }}</small>{% endif %}</article>
+  {% endfor %}
+  </div>
+  </details>
+  {{ edit_dialog(course) }}
+</section>
+{% endfor %}
+{% if waiting %}
+<section class="panel course-section" aria-labelledby="grades-waiting">
+  <header><h2 id="grades-waiting">{{ t('還沒有成績的課程') }}</h2></header>
+  {% for course in waiting %}
+  <article class="row"><div><a href="/courses/{{ course.id }}/grades"><strong>{{ name(course) }}</strong></a><small>{{ t(course.scan_message) }}</small></div><button type="button" class="link" data-edit="edit-{{ course.id }}">{{ t('自己新增') }}</button></article>
+  {{ edit_dialog(course) }}
+  {% endfor %}
+</section>
+{% endif %}
+{% if graded or waiting %}
+<p class="fine">{% if data.get('assumed_maximum') %}{{ t('沒有寫滿分的成績，計算時當成滿分 100。') }} {% endif %}{% if data.get('has_summary') %}{{ t('目標試算假設整學期的比重加起來是 100%，沒有計入加分或調分。') }} {% endif %}{{ t('這裡的計算只供參考，學期成績以學校公布的為準。停用的課程不會列出。') }}</p>
+<script src="/static/grades.js" defer></script>
+{% endif %}
+{% endblock %}

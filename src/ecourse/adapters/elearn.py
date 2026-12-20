@@ -12,10 +12,10 @@ from bs4 import BeautifulSoup
 from playwright.async_api import Browser, Error as PlaywrightError, Page, TimeoutError as PlaywrightTimeoutError
 
 from ecourse.parsing.dates import is_current_nthu_course_code, parse_nthu_date
-from ecourse.parsing.html import parse_course_content, parse_courses, parse_elearn_gradebook, parse_moodle_forum_pages
+from ecourse.parsing.html import labeled_grade, parse_course_content, parse_courses, parse_elearn_gradebook, parse_moodle_forum_pages
 
 from .base import AdapterStatus, CaptchaSolver, CourseItem, FetchResult, ItemDetail, SessionVerification
-from .elearn_http import ElearnHttp, NeedsBrowser, SessionExpired, UpstreamTimeout
+from .elearn_http import ElearnHttp, NeedsBrowser, SessionExpired, UnexpectedStatus, UpstreamTimeout
 from .nthu_sso import NthuSsoMixin, SSO_HOST
 from .shared_context import SharedHttpPool
 
@@ -377,7 +377,7 @@ class ElearnAdapter(NthuSsoMixin):
             if forum_limit_exceeded:
                 warnings.append("elearn_forum_container_limit")
             await page.close()
-            forum_results, gradebook_items = await asyncio.gather(
+            forum_results, (gradebook_items, grade_state, grade_reason) = await asyncio.gather(
                 asyncio.gather(
                     *(self._fetch_forum_discussions(context, forum_url, remote_course_id)
                       for forum_url in forum_urls[: self.max_forum_containers])
@@ -394,6 +394,7 @@ class ElearnAdapter(NthuSsoMixin):
             return FetchResult(
                 tuple(items.values()), ("assignments", "quizzes", "announcements", "materials"),
                 complete, tuple(dict.fromkeys(warnings)),
+                grade_state=grade_state, grade_reason=grade_reason,
             )
         except PlaywrightTimeoutError:
             return FetchResult((), (), False, ("upstream_timeout",))
@@ -451,13 +452,13 @@ class ElearnAdapter(NthuSsoMixin):
         finally:
             await page.close()
 
-    async def _fetch_gradebook_browser(self, context, remote_course_id: str) -> tuple[CourseItem, ...]:
+    async def _fetch_gradebook_browser(self, context, remote_course_id: str) -> tuple[tuple[CourseItem, ...], str, str | None]:
         page = await context.new_page()
         page.set_default_timeout(self.timeout_ms)
         try:
             await self._goto(page, f"https://elearn.nthu.edu.tw/grade/report/user/index.php?id={remote_course_id}")
             if await _page_session_expired(page):
-                return ()
+                return (), "failed", "session_expired"
             try:
                 await page.wait_for_selector(
                     "#region-main table, #region-main .alert",
@@ -465,9 +466,14 @@ class ElearnAdapter(NthuSsoMixin):
                 )
             except PlaywrightTimeoutError:
                 pass
-            return parse_elearn_gradebook(await page.content(), page.url, remote_course_id)
-        except (PlaywrightError, PlaywrightTimeoutError, ValueError):
-            return ()
+            grades = parse_elearn_gradebook(await page.content(), page.url, remote_course_id)
+            if grades is None:
+                return (), "empty", None
+            return grades, "read", None
+        except PlaywrightTimeoutError:
+            return (), "failed", "upstream_timeout"
+        except (PlaywrightError, ValueError):
+            return (), "failed", "page_unreadable"
         finally:
             await page.close()
 
@@ -612,20 +618,32 @@ class ElearnAdapter(NthuSsoMixin):
             warnings.extend(forum_warnings)
             for item in forum_items:
                 items[(item.kind, item.remote_id)] = item
-        try:
-            gradebook_html, gradebook_final = await http.get_text(
-                f"https://elearn.nthu.edu.tw/grade/report/user/index.php?id={remote_course_id}"
-            )
-        except (SessionExpired, UpstreamTimeout, NeedsBrowser, ValueError):
-            gradebook_items = ()
-        else:
-            gradebook_items = parse_elearn_gradebook(gradebook_html, gradebook_final, remote_course_id)
+        gradebook_items, grade_state, grade_reason = await self._fetch_gradebook_http(http, remote_course_id)
         for item in gradebook_items:
             items[(item.kind, item.remote_id)] = item
         return FetchResult(
             tuple(items.values()), ("assignments", "quizzes", "announcements", "materials"),
             complete, tuple(dict.fromkeys(warnings)),
+            grade_state=grade_state, grade_reason=grade_reason,
         )
+
+    async def _fetch_gradebook_http(self, http: ElearnHttp, remote_course_id: str) -> tuple[tuple[CourseItem, ...], str, str | None]:
+        try:
+            html, final = await http.get_text(
+                f"https://elearn.nthu.edu.tw/grade/report/user/index.php?id={remote_course_id}"
+            )
+        except SessionExpired:
+            return (), "failed", "session_expired"
+        except UpstreamTimeout:
+            return (), "failed", "upstream_timeout"
+        except UnexpectedStatus as exc:
+            return (), "closed" if exc.status_code == 403 else "failed", str(exc)
+        except (NeedsBrowser, ValueError):
+            return (), "failed", "page_unreadable"
+        grades = parse_elearn_gradebook(html, final, remote_course_id)
+        if grades is None:
+            return (), "empty", None
+        return grades, "read", None
 
     async def _fetch_item_detail_http(self, http: ElearnHttp, item_ref: CourseItem) -> FetchResult:
         try:
@@ -876,7 +894,7 @@ def _submission_status(text: str) -> tuple[str, str | None]:
 def _grade_text(text: str) -> str | None:
     # ``評分`` is intentionally excluded: it is a prefix of ``評分狀態`` and
     # caused "尚未評分" to be mistaken for a real grade on the live page.
-    value = _labeled_value(text, ("Grade", "成績", "Your final grade", "你的最終成績"))
+    value = labeled_grade(text, ("Grade", "成績", "Your final grade", "你的最終成績"))
     if not value:
         final_grade = re.search(r"(?:您的最後成績是|你的最終成績(?:是|為)?|your final grade is)\s*([^\n]+)", text, re.I)
         value = final_grade.group(1).strip() if final_grade else None

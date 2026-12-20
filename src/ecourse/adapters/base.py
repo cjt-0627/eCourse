@@ -79,6 +79,7 @@ class CourseItem:
     remote_status_text: str | None = None
     status_evidence: str | None = None
     grade_text: str | None = None
+    grade_weight: float | None = None  # percent of the final grade, when the page states it
     grading_status_text: str | None = None
     closes_at: datetime | None = None
     closes_date: date | None = None
@@ -105,6 +106,14 @@ class FetchResult:
     coverage: tuple[str, ...]
     complete: bool
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    # What the course's grade page answered, so "nothing published" is never
+    # confused with "could not be read".  None: this fetch has no grade page.
+    #   read   - a grade table was found; its rows are the complete published set
+    #   empty  - the page opened but holds no grade table
+    #   closed - the platform refuses to show this course's grade page
+    #   failed - the page could not be read this time
+    grade_state: str | None = None
+    grade_reason: str | None = None
 
 
 class CaptchaSolver(Protocol):

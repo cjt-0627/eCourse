@@ -17,6 +17,7 @@ from sqlalchemy import func, or_, select, update
 
 from ecourse.db import Database
 from ecourse.db import models as m
+from ecourse.grades import GRADE_SCOPE
 from ecourse.services import Service
 from ecourse.vault import Vault
 from ecourse.ipc import IPCError, WorkerIPCServer, ipc_socket_path
@@ -465,10 +466,15 @@ class Worker:
                 {"item": _plain(item_ref), "content_text": None, "published_at": None}
                 for item_ref in raw_records
             ]
-            if basic_details:
+            grade_state, grade_reason = fetched.get("grade_state"), fetched.get("grade_reason")
+            if grade_state is None and not source_complete:
+                # The course itself could not be read, so neither could its grades.
+                grade_state, grade_reason = "failed", (warnings[0] if warnings else None)
+            if basic_details or grade_state is not None:
                 await self._commit_content(
                     job_id, source_id, basic_details,
                     complete=False, warnings=[*warnings, "detail_enrichment_pending"],
+                    grade_state=grade_state, grade_reason=grade_reason,
                 )
             with self.db.session() as session:
                 cached_items = {
@@ -638,7 +644,36 @@ class Worker:
             return item.remote_status in (None, "unknown") and now - item.status_checked_at >= timedelta(hours=24)
         return True
 
-    async def _commit_content(self, job_id, source_id, records, *, complete, warnings, detail_pass=False):
+    def _record_grade_scan(self, session, job_id, source_id, records, state, reason):
+        """Remember how the grade page answered and drop grades it no longer shows."""
+        if state == "read":
+            published = set()  # remote ids of every grade on the page right now
+            for detail in records:
+                value = _plain(_plain(detail).get("item", detail))
+                if value.get("kind") == "grade":
+                    published.add(str(value.get("remote_item_id", value.get("remote_id"))))
+            stored = session.scalars(select(m.LearningItem).where(
+                m.LearningItem.source_course_id == source_id, m.LearningItem.kind == "grade",
+            )).all()
+            for item in stored:
+                # Only a recognised grade table may remove anything: a timeout or
+                # a closed page must never erase grades that were read before.
+                if item.remote_item_id not in published:
+                    session.delete(item)
+        scan = session.scalars(select(m.SyncScope).where(
+            m.SyncScope.course_source_id == source_id, m.SyncScope.scope_type == GRADE_SCOPE,
+        )).first()
+        if scan is None:
+            scan = m.SyncScope(job_id=job_id, course_source_id=source_id, scope_type=GRADE_SCOPE)
+            session.add(scan)
+        scan.job_id = job_id
+        scan.complete = state == "read"
+        scan.warnings = json.dumps([state, reason] if reason else [state], ensure_ascii=False)
+        if state != "failed":
+            scan.fetched_count = sum(_plain(_plain(detail).get("item", detail)).get("kind") == "grade" for detail in records)
+            scan.last_success_at = self.clock()
+
+    async def _commit_content(self, job_id, source_id, records, *, complete, warnings, detail_pass=False, grade_state=None, grade_reason=None):
         with self.db.session() as session:
             job = session.get(m.SyncJob, job_id)
             source = session.get(m.CourseSource, source_id)
@@ -718,7 +753,19 @@ class Worker:
                     value.get("status_evidence"), value.get("remote_status_text"),
                     value.get("grade_text"), due_at, due_date, closes_at,
                 ))
-                if enriched:
+                list_score = value.get("grade_text")  # score shown on a list page, "" when it shows none
+                list_only = not detail_pass and kind in {"assignment", "quiz"} and not any((
+                    value.get("status_evidence"), value.get("remote_status_text"), due_at, due_date, closes_at,
+                ))
+                if list_only and list_score is not None:
+                    # A list row knows the score but not the due date or the exact
+                    # submission state, so it must not overwrite those.
+                    if list_score and item.remote_status in (None, "unknown", "submitted"):
+                        item.remote_status = "graded"
+                    elif not list_score and item.grade_text and item.remote_status == "graded":
+                        item.remote_status = "unknown"
+                    item.grade_text = list_score or None
+                elif enriched:
                     new_status = value.get("remote_status", "unknown")
                     # An unparseable page must not erase a status that was
                     # previously read from the platform.
@@ -727,12 +774,16 @@ class Worker:
                         item.remote_status_text = value.get("remote_status_text")
                     item.grade_text = value.get("grade_text")
                     item.grading_status_text = value.get("grading_status_text")
+                    if value.get("grade_weight") is not None:
+                        item.grade_weight = value["grade_weight"]
                     item.status_checked_at = self.clock()
                     item.due_at, item.due_date = due_at, due_date
                     item.closes_at = closes_at
                     item.date_precision = str(value.get("date_precision", "unknown"))
                     item.date_original = value.get("date_original", value.get("source_date_text")) or value.get("closes_source_text")
                 item.last_seen_at = self.clock()
+            if grade_state is not None:
+                self._record_grade_scan(session, job_id, source_id, records, grade_state, grade_reason)
             session.add(m.SyncScope(job_id=job_id, course_source_id=source_id, scope_type="course_content", complete=complete, fetched_count=len(records), last_success_at=self.clock() if complete else None, warnings=json.dumps(warnings, ensure_ascii=False)))
             return True
 

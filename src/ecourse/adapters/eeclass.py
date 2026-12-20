@@ -11,10 +11,10 @@ from bs4 import BeautifulSoup
 from playwright.async_api import Browser, Error as PlaywrightError, Page, TimeoutError as PlaywrightTimeoutError
 
 from ecourse.parsing.dates import parse_nthu_date
-from ecourse.parsing.html import normalize_course_code, parse_courses, parse_eeclass_activity_page, parse_eeclass_score_page
+from ecourse.parsing.html import eeclass_page_score, normalize_course_code, parse_courses, parse_eeclass_activity_page, parse_eeclass_score_page
 
 from .base import AdapterStatus, CaptchaSolver, CourseItem, FetchResult, ItemDetail, SessionVerification
-from .eeclass_http import EeclassHttp, NeedsBrowser, RateLimited, SessionExpired, UpstreamTimeout, html_to_text
+from .eeclass_http import EeclassHttp, NeedsBrowser, RateLimited, SessionExpired, UnexpectedStatus, UpstreamTimeout, html_to_text
 from .nthu_sso import NthuSsoMixin, SSO_HOST
 from .shared_context import SharedHttpPool
 
@@ -258,18 +258,33 @@ class EeclassAdapter(NthuSsoMixin):
         async def fetch_score():
             try:
                 html, final = await http.get_text(f"https://eeclass.nthu.edu.tw/course/score/{remote_course_id}")
-            except (SessionExpired, UpstreamTimeout, RateLimited, NeedsBrowser, ValueError):
-                return ()
-            return parse_eeclass_score_page(html, final, remote_course_id)
+            except SessionExpired:
+                return (), "failed", "session_expired"
+            except UpstreamTimeout:
+                return (), "failed", "upstream_timeout"
+            except RateLimited:
+                return (), "failed", "upstream_rate_limited"
+            except UnexpectedStatus as exc:
+                # eeclass answers 403 when the teacher keeps the score page closed.
+                return (), "closed" if exc.status_code == 403 else "failed", str(exc)
+            except (NeedsBrowser, ValueError):
+                return (), "failed", "page_unreadable"
+            scores = parse_eeclass_score_page(html, final, remote_course_id)
+            if scores is None:
+                return (), "empty", None
+            return scores, "read", None
 
-        pages, score_items = await asyncio.gather(
+        pages, (score_items, grade_state, grade_reason) = await asyncio.gather(
             asyncio.gather(*(fetch_list(kind, route) for kind, route in _ROUTES.items())),
             fetch_score(),
         )
         items = tuple(item for _kind, records, _complete, _warning in pages for item in records) + score_items
         warnings = tuple(warning for _kind, _records, _complete, warning in pages if warning)
         coverage = tuple(kind for kind, _records, complete, _warning in pages if complete)
-        return FetchResult(items, coverage, all(complete for _kind, _records, complete, _warning in pages), warnings)
+        return FetchResult(
+            items, coverage, all(complete for _kind, _records, complete, _warning in pages), warnings,
+            grade_state=grade_state, grade_reason=grade_reason,
+        )
 
     async def _fetch_item_detail_http(self, http: EeclassHttp, item_ref: CourseItem) -> FetchResult:
         try:
@@ -385,14 +400,19 @@ class EeclassAdapter(NthuSsoMixin):
                 try:
                     await self._goto(score_page, f"https://eeclass.nthu.edu.tw/course/score/{remote_course_id}")
                     if urlparse(score_page.url).hostname == SSO_HOST or await _has_official_sso_login_link(score_page):
-                        return ()
-                    return parse_eeclass_score_page(await score_page.content(), score_page.url, remote_course_id)
-                except (PlaywrightError, PlaywrightTimeoutError, ValueError):
-                    return ()
+                        return (), "failed", "session_expired"
+                    scores = parse_eeclass_score_page(await score_page.content(), score_page.url, remote_course_id)
+                    if scores is None:
+                        return (), "empty", None
+                    return scores, "read", None
+                except PlaywrightTimeoutError:
+                    return (), "failed", "upstream_timeout"
+                except (PlaywrightError, ValueError):
+                    return (), "failed", "page_unreadable"
                 finally:
                     await score_page.close()
 
-            pages, score_items = await asyncio.gather(
+            pages, (score_items, grade_state, grade_reason) = await asyncio.gather(
                 asyncio.gather(*(fetch_list(kind, route) for kind, route in routes.items())),
                 fetch_score(),
             )
@@ -400,7 +420,10 @@ class EeclassAdapter(NthuSsoMixin):
             warnings = tuple(warning for _kind, _records, _complete, warning in pages if warning)
             coverage = tuple(kind for kind, _records, complete, _warning in pages if complete)
             complete = all(complete for _kind, _records, complete, _warning in pages)
-            return FetchResult(items, coverage, complete, warnings)
+            return FetchResult(
+                items, coverage, complete, warnings,
+                grade_state=grade_state, grade_reason=grade_reason,
+            )
         except PlaywrightTimeoutError:
             return FetchResult((), (), False, ("upstream_timeout",))
         finally:
@@ -513,19 +536,30 @@ def _assignment_detail(item_ref: CourseItem, main_text: str, report_text: str | 
     if status == "unknown" and "此作業已繳交" in body:
         status = "submitted"
         status_text = status_text or "此作業已繳交"
-    grade = _labeled_value(body, ("成績", "得分", "Grade", "Score"))
-    if grade and grade.strip().casefold() in {"-", "尚未評分", "未評分", "not graded"}:
-        grade = None
-    if status == "submitted" and grade:
+    # A homework's own page is the teacher's description ("Score breakdown ...");
+    # the personal score is only on the report page.
+    grade_page = report_text if item_ref.kind == "assignment" else main_text
+    grade = eeclass_page_score(grade_page or "", ("成績", "得分", "Grade", "Score"))
+    # The score column of the list page is the platform's own score, so it wins
+    # over a label found in the page text.  "" means it shows no score yet.
+    if item_ref.grade_text is not None:
+        grade = item_ref.grade_text or None
+    if grade and (status == "submitted" or (status == "unknown" and item_ref.grade_text)):
         status = "graded"
     updated = replace(
         item_ref, due_at=due.due_at, due_date=due.due_date,
         date_precision=due.precision, source_date_text=due.source_text,
         remote_status=status, remote_status_text=status_text,
         status_evidence="personal_submission_status" if status != "unknown" else None,
-        grade_text=grade,
+        grade_text=grade, grade_weight=_grade_weight(main_text),
     )
     return FetchResult((updated,), (f"{item_ref.kind}_detail",), True)
+
+
+def _grade_weight(text: str) -> float | None:
+    """The "成績比重" field of a homework or quiz page, such as "20%"."""
+    match = re.fullmatch(r"(\d{1,3}(?:\.\d+)?)\s*[%％]", _labeled_value(text, ("成績比重",)) or "")
+    return float(match.group(1)) if match and float(match.group(1)) <= 100 else None
 
 
 def _labeled_value(text: str, labels: tuple[str, ...]) -> str | None:
