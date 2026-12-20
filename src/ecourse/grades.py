@@ -65,8 +65,12 @@ def page_position(remote_id: str) -> int:
     return 10_000  # 作業和測驗的成績沒有欄位順序，排在最後面
 
 
-def build_rows(items: list[dict]) -> list[dict]:
-    """把一門課的成績整理成要顯示的列，同名的作業成績不重複列出。"""
+def build_rows(items: list[dict], custom_weights: dict[str, float] | None = None) -> list[dict]:
+    """把一門課的成績整理成要顯示的列，同名的作業成績不重複列出。
+
+    custom_weights 是使用者自己填的比重，格式是「項目代號 -> 比重」。有填就用自己填的，沒填才用學校的。
+    """
+    custom_weights = custom_weights or {}
     gradebook = []  # 成績頁上的項目
     coursework = []  # 作業、測驗頁面上另外寫的成績
     for item in items:
@@ -80,6 +84,7 @@ def build_rows(items: list[dict]) -> list[dict]:
 
     rows = []  # 最後要顯示的列
     names = set()  # 成績頁上已經有的名稱，用來避免重複
+    seen = {}  # 名稱 -> 到目前為止出現幾次，用來分辨同名的兩欄
     for item in gradebook + coursework:
         name, weight = split_weight(str(item.get("title") or ""))
         is_coursework = item.get("kind") != "grade"
@@ -87,10 +92,20 @@ def build_rows(items: list[dict]) -> list[dict]:
         if is_coursework and name.casefold() in names:
             continue
         names.add(name.casefold())
+        seen[name] = seen.get(name, 0) + 1
+        # 用名稱當代號，不用學校的編號：老師插入欄位時，後面每一欄的編號都會變。
+        key = f"{seen[name]}:{name}"
+        custom_weight = custom_weights.get(key)  # 沒有自己填就是 None
+        school_weight = weight
+        if custom_weight is not None:
+            weight = custom_weight
         rows.append({
             "id": item.get("id"),
+            "key": key,
             "name": name,
             "weight": weight,
+            "school_weight_text": format_number(school_weight) if school_weight is not None else None,
+            "custom_weight_text": format_number(custom_weight) if custom_weight is not None else None,
             "weight_text": format_number(weight) if weight is not None else None,
             "grade_text": item["grade_text"],
             "score": parse_score(item["grade_text"]),

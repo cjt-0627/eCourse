@@ -610,24 +610,78 @@ class Service:
         for source_id, outcome in found:
             scans[source_id] = json.loads(outcome)[0]
 
+        custom_weights = {}  # 課程來源編號 -> {項目代號: 使用者自己填的比重}
+        with self.db.session() as session:
+            for saved in session.scalars(select(m.GradeWeight).where(m.GradeWeight.owner_id == owner_id)):
+                custom_weights.setdefault(saved.source_course_id, {})[saved.item_key] = saved.weight
+
         result = []  # 每門課一筆
         for course in self.list_courses(owner_id):
             if course["selection_required"] or course["disabled"]:
                 continue
-            scan_state = None  # 目前選用的來源的讀取結果；從沒讀過就是 None
+            selected_source_id = None  # 目前選用的課程來源
             for source in course["sources"]:
                 if source["selection_state"] == "selected":
-                    scan_state = scans.get(source["id"])
-            rows = build_rows(items_by_course.get(course["id"], []))
+                    selected_source_id = source["id"]
+            scan_state = scans.get(selected_source_id)  # 這個來源的讀取結果；從沒讀過就是 None
+            rows = build_rows(items_by_course.get(course["id"], []), custom_weights.get(selected_source_id))
             result.append({
                 "id": course["id"],
                 "display_name": course["display_name"],
                 "course_code": course["course_code"],
+                "source_id": selected_source_id,
                 "rows": rows,
                 "summary": summarize(rows),
                 "scan_state": scan_state,
             })
         return result
+
+    def set_grade_weights(self, owner_id: str, group_id: str, weights: dict[str, float | None]) -> dict:
+        """Save the weights an owner typed in; None goes back to the school's own weight."""
+        course = None  # 使用者自己的這門課；找不到代表不存在，或是別人的課
+        for candidate in self.list_grades(owner_id):
+            if candidate["id"] == group_id:
+                course = candidate
+        if course is None or course["source_id"] is None:
+            raise NotFoundError("找不到課程。")
+
+        rows = {}  # 項目代號 -> 成績
+        for row in course["rows"]:
+            rows[row["key"]] = row
+        for key in weights:
+            if key not in rows:
+                raise ConflictError("成績項目已經變更。")  # 開著頁面的期間，成績被學校收回或改名
+
+        wanted = {}  # 項目代號 -> 要存的比重；None 代表不存，用學校的
+        total = 0.0  # 存完之後，這門課所有項目的比重總和
+        for key, row in rows.items():
+            school_weight = float(row["school_weight_text"]) if row["school_weight_text"] is not None else None
+            weight = row["weight"]
+            if key in weights:
+                custom_weight = weights[key]
+                if custom_weight is not None:
+                    custom_weight = round(custom_weight, 2)
+                # 填的跟學校一樣就不用存，之後學校改比重才會跟著變。
+                wanted[key] = None if custom_weight == school_weight else custom_weight
+                weight = school_weight if custom_weight is None else custom_weight
+            total += weight or 0.0
+        if total > 100.01:
+            raise ValidationError("比重加起來超過 100%，請檢查後再儲存。")
+
+        with self.db.session() as session:
+            saved = {}  # 項目代號 -> 資料庫裡已經有的那一列
+            for record in session.scalars(select(m.GradeWeight).where(m.GradeWeight.source_course_id == course["source_id"])):
+                saved[record.item_key] = record
+            for key, custom_weight in wanted.items():
+                record = saved.get(key)
+                if custom_weight is None:
+                    if record is not None:
+                        session.delete(record)
+                elif record is not None:
+                    record.weight = custom_weight
+                else:
+                    session.add(m.GradeWeight(owner_id=owner_id, source_course_id=course["source_id"], item_key=key, weight=custom_weight))
+        return {"course_id": group_id, "total": round(total, 2)}
 
     def list_course_materials(self, owner_id: str, group_id: str) -> list[dict]:
         return self.get_course_workspace(owner_id, group_id)["materials"]

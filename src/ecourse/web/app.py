@@ -8,7 +8,7 @@ import uuid
 from collections import defaultdict, deque
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -152,6 +152,11 @@ class CourseSelectionBody(BaseModel):
     source_id: str
     selection_state: str
     expected_version: int = Field(ge=1)
+
+
+class GradeWeightsBody(BaseModel):
+    # 項目代號 -> 比重（0 到 100）；null 代表用學校的比重。
+    weights: dict[str, Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)] | None] = Field(min_length=1, max_length=200)
 
 
 class ManualEventBody(BaseModel):
@@ -551,6 +556,10 @@ def create_app(settings=None) -> FastAPI:
     def course_selection(course_id: str, body: CourseSelectionBody, request: Request, auth=Depends(require_write)):
         if body.selection_state not in {"selected", "disabled", "pending", "none"}: raise HTTPException(422, "validation_error")
         return _data(request, service.set_course_selection(auth[0].id, course_id, body.source_id, body.selection_state, body.expected_version))
+
+    @app.put("/api/v1/courses/{course_id}/grade-weights")
+    def grade_weights(course_id: str, body: GradeWeightsBody, request: Request, auth=Depends(require_write)):
+        return _data(request, service.set_grade_weights(auth[0].id, course_id, body.weights))
 
     @app.get("/api/v1/items")
     def items(request: Request, user=Depends(owner)):

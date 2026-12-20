@@ -9,7 +9,7 @@
 {% endif %}
 {% for course in graded %}
 <section class="panel course-section grade-course" aria-labelledby="grades-{{ course.id }}">
-  <header><h2 id="grades-{{ course.id }}"><a href="/courses/{{ course.id }}/grades">{{ name(course) }}</a></h2></header>
+  <header><h2 id="grades-{{ course.id }}"><a href="/courses/{{ course.id }}/grades">{{ name(course) }}</a></h2><button type="button" class="link" data-weights="weights-{{ course.id }}">{{ t('調整比重') if course.summary else t('自己填比重') }}</button></header>
   {% if course.stale %}<p class="grade-stale">{% if course.scan_state == 'failed' %}{{ t('這次沒有讀到成績頁，以下是之前抓到的成績。') }}{% else %}{{ t('學校網站目前沒有顯示這門課的成績頁，以下是之前抓到的成績。') }}{% endif %}</p>{% endif %}
   {% if course.summary %}
   <dl class="grade-summary">
@@ -35,15 +35,31 @@
     <small data-detail="{{ t('這些成績佔總分 {weight}%，還要再拿 {points} 分，總分才會到 {target} 分。') }}"></small>
   </div>
   {% endif %}
-  {% else %}<p class="fine">{{ t('這門課沒有可以計算的比重，展開明細可以看各項成績。') }}</p>{% endif %}
+  {% else %}<p class="fine">{{ t('這門課沒有可以計算的比重，自己填上就能看到總分進度和目標試算。') }}</p>{% endif %}
   <details class="grade-details">
   <summary><span>{{ t('成績明細') }}</span><small>{{ course.rows|length }} {{ t('項') }}</small></summary>
   <div class="grade-rows">
   {% for row in course.rows %}
-  <article class="row"><div><a href="/items/{{ row.id }}?back=/grades"><strong>{{ row.name }}</strong></a><small>{% if row.from_coursework %}{{ t('測驗成績') if row.kind == 'quiz' else t('作業成績') }}{% elif row.weight_text %}{{ t('比重') }} {{ row.weight_text }}%{% else %}{{ t('沒有標示比重') }}{% endif %}</small></div>{% if row.percent is not none %}<svg class="grade-meter" aria-hidden="true"><rect class="track" width="100%" height="100%"/><rect class="earned" width="{{ row.percent }}%" height="100%"/></svg>{% endif %}<span class="grade">{{ row.grade_text }}</span></article>
+  <article class="row"><div><a href="/items/{{ row.id }}?back=/grades"><strong>{{ row.name }}</strong></a><small>{% if row.from_coursework %}{{ t('測驗成績') if row.kind == 'quiz' else t('作業成績') }}{% if row.weight_text %} · {% endif %}{% endif %}{% if row.custom_weight_text %}{{ t('自己填的比重') }} {{ row.weight_text }}%{% elif row.weight_text %}{{ t('比重') }} {{ row.weight_text }}%{% elif not row.from_coursework %}{{ t('沒有標示比重') }}{% endif %}</small></div>{% if row.percent is not none %}<svg class="grade-meter" aria-hidden="true"><rect class="track" width="100%" height="100%"/><rect class="earned" width="{{ row.percent }}%" height="100%"/></svg>{% endif %}<span class="grade">{{ row.grade_text }}</span></article>
   {% endfor %}
   </div>
   </details>
+  <dialog id="weights-{{ course.id }}" class="grade-weights" aria-labelledby="weights-title-{{ course.id }}">
+    <form data-path="/api/v1/courses/{{ course.id }}/grade-weights" data-saved="{{ t('比重已儲存。') }}">
+      <header><h2 id="weights-title-{{ course.id }}">{{ t('填比重') }}</h2><button type="button" class="secondary" data-close>{{ t('取消') }}</button></header>
+      <p class="muted">{{ name(course) }}</p>
+      <p>{{ t('每一格填這項成績佔學期總分的百分比。例如作業共佔 10%、總共有 5 次，每次就填 2。還沒公布的成績不用填。') }}</p>
+      <div class="grade-weight-list">
+      {% for row in course.rows %}
+      <label><span>{{ row.name }} <small>{{ row.grade_text }}</small></span><span><input type="number" min="0" max="100" step="any" inputmode="decimal" autocomplete="off" data-key="{{ row.key }}" data-school="{{ row.school_weight_text or '' }}" value="{{ row.custom_weight_text or '' }}" placeholder="{{ row.school_weight_text or '' }}">%</span></label>
+      {% endfor %}
+      </div>
+      <p class="fine">{{ t('灰色的數字是學校的比重，留白就用學校的。') }}</p>
+      <p class="grade-weight-total" aria-live="polite" data-total="{{ t('目前合計 {value}%') }}" data-over="{{ t('合計 {value}%，超過 100% 了') }}"></p>
+      <p class="grade-weight-error" role="alert" hidden></p>
+      <footer><button type="button" class="link" data-clear>{{ t('全部改回學校的比重') }}</button><button type="submit">{{ t('儲存') }}</button></footer>
+    </form>
+  </dialog>
 </section>
 {% endfor %}
 {% if waiting %}

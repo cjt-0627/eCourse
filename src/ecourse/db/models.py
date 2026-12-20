@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime, timezone
 
-from sqlalchemy import Boolean, Date, DateTime as SADateTime, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime as SADateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
 
@@ -198,6 +198,18 @@ class LearningItem(Base):
     content_hash: Mapped[str | None] = mapped_column(String(128))
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class GradeWeight(Base):
+    """A weight the owner typed in, kept by grade name because remote ids move with the page's columns."""
+    __tablename__ = "grade_weights"
+    __table_args__ = (UniqueConstraint("source_course_id", "item_key"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("owners.id", ondelete="CASCADE"), index=True)
+    source_course_id: Mapped[str] = mapped_column(ForeignKey("course_sources.id", ondelete="CASCADE"))
+    item_key: Mapped[str] = mapped_column(String(560))
+    weight: Mapped[float] = mapped_column(Float)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
 class Announcement(Base):
