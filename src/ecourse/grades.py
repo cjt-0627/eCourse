@@ -18,6 +18,8 @@ DEFAULT_TARGET = 80
 _WEIGHT_PATTERN = re.compile(r"^(.*?)\s*[(（]\s*(\d+(?:\.\d+)?)\s*[%％]\s*[)）]$")
 # 例如「85」、「85.5 / 100」、「85 分」、「85%」。整段都要符合，「A+」或「通過」就不算數字。
 _SCORE_PATTERN = re.compile(r"^(\d+(?:\.\d+)?)\s*(?:分|%|％)?(?:\s*/\s*(\d+(?:\.\d+)?)\s*分?)?$")
+# 只打分數、沒有寫滿分也沒有單位，例如「83」。
+_PLAIN_NUMBER = re.compile(r"^\d+(?:\.\d+)?$")
 
 
 def split_weight(title: str) -> tuple[str, float | None]:
@@ -57,6 +59,37 @@ def score_percent(score: tuple[float, float, bool] | None) -> str | None:
     return format_number(min(value / maximum, 1.0) * 100)  # 加分超過滿分時，長條最多畫到底
 
 
+def item_key(name: str, occurrence: int = 1) -> str:
+    """成績項目的代號：同一門課第幾個叫這個名字的。大小寫和多餘的空白不算不同。
+
+    不用學校的編號，因為老師插入欄位時，後面每一欄的編號都會變。
+    """
+    return f"{occurrence}:{' '.join(name.split()).casefold()}"
+
+
+def same_grade(first: str | None, second: str | None) -> bool:
+    """兩個成績是不是一樣：「81」和「81.00 / 100」算一樣。"""
+    first_score = parse_score(first)
+    second_score = parse_score(second)
+    if first_score is None or second_score is None:
+        return (first or "").strip() == (second or "").strip()
+    return first_score[:2] == second_score[:2]
+
+
+def clean_grade(text: str, school_text: str | None) -> str | None:
+    """整理使用者打的成績；不是數字就回傳 None。
+
+    學校有寫滿分時，只打分數就沿用學校的滿分：學校是 40 / 50，打 45 代表 45 / 50，不是 45 / 100。
+    """
+    text = text.strip()
+    if parse_score(text) is None:
+        return None
+    school_score = parse_score(school_text)
+    if school_score is not None and not school_score[2] and _PLAIN_NUMBER.match(text):
+        return f"{text} / {format_number(school_score[1])}"
+    return text
+
+
 def page_position(remote_id: str) -> int:
     """成績在學校頁面上是第幾欄，用來照原本的順序排列。"""
     parts = remote_id.split(":")  # 格式是「score:課程編號:第幾欄:標題」
@@ -65,12 +98,54 @@ def page_position(remote_id: str) -> int:
     return 10_000  # 作業和測驗的成績沒有欄位順序，排在最後面
 
 
-def build_rows(items: list[dict], custom_weights: dict[str, float] | None = None) -> list[dict]:
+def make_row(key: str, item: dict, edit: dict) -> dict:
+    """合併學校的資料和使用者自己改的內容，變成要顯示的一列。
+
+    item 是學校的成績；edit 是使用者改的內容。有改就用使用者的，沒改才用學校的，兩邊的值都會留在列裡。
+    使用者自己新增的項目，item 是空的。
+    """
+    added = not item  # 是不是使用者自己新增的項目
+    if added:
+        name, school_weight = edit["name"], None
+    else:
+        name, school_weight = split_weight(str(item.get("title") or ""))
+    school_grade = item.get("grade_text")
+
+    custom_weight = edit.get("weight")  # 沒有改就是 None
+    custom_grade = edit.get("grade_text")
+    if not added and custom_grade is not None and same_grade(custom_grade, school_grade):
+        custom_grade = None  # 學校後來公布的跟使用者填的一樣，就不算改過
+    weight = school_weight if custom_weight is None else custom_weight
+    grade_text = school_grade if custom_grade is None else custom_grade
+    score = parse_score(grade_text)
+    return {
+        "id": item.get("id"),
+        "key": key,
+        "name": name,
+        "kind": item.get("kind"),
+        "added": added,
+        "from_coursework": not added and item.get("kind") != "grade",
+        "weight": weight,
+        "weight_text": format_number(weight) if weight is not None else None,
+        "school_weight_text": format_number(school_weight) if school_weight is not None else None,
+        "custom_weight_text": format_number(custom_weight) if custom_weight is not None else None,
+        "grade_text": grade_text,
+        "school_grade_text": school_grade,
+        "custom_grade_text": custom_grade,
+        "seen_grade_text": edit.get("school_grade_text"),  # 使用者改成績當時，學校的成績是什麼
+        # 使用者改完之後學校的成績又變了，要提醒使用者選一個。
+        "school_changed": custom_grade is not None and not added and not same_grade(edit.get("school_grade_text"), school_grade),
+        "score": score,
+        "percent": score_percent(score),
+    }
+
+
+def build_rows(items: list[dict], edits: dict[str, dict] | None = None) -> list[dict]:
     """把一門課的成績整理成要顯示的列，同名的作業成績不重複列出。
 
-    custom_weights 是使用者自己填的比重，格式是「項目代號 -> 比重」。有填就用自己填的，沒填才用學校的。
+    edits 是使用者自己改過或新增的內容，格式是「項目代號 -> 內容」，依新增的先後排列。
     """
-    custom_weights = custom_weights or {}
+    edits = edits or {}
     gradebook = []  # 成績頁上的項目
     coursework = []  # 作業、測驗頁面上另外寫的成績
     for item in items:
@@ -83,36 +158,23 @@ def build_rows(items: list[dict], custom_weights: dict[str, float] | None = None
     gradebook.sort(key=lambda item: page_position(str(item.get("remote_item_id") or "")))
 
     rows = []  # 最後要顯示的列
-    names = set()  # 成績頁上已經有的名稱，用來避免重複
-    seen = {}  # 名稱 -> 到目前為止出現幾次，用來分辨同名的兩欄
+    seen = {}  # 名稱 -> 到目前為止出現幾次，用來避免重複，也用來分辨同名的兩欄
+    used = set()  # 已經列出來的項目代號
     for item in gradebook + coursework:
-        name, weight = split_weight(str(item.get("title") or ""))
-        is_coursework = item.get("kind") != "grade"
+        name = split_weight(str(item.get("title") or ""))[0]
+        first_key = item_key(name)  # 當作這個名稱的代表，不分大小寫
         # 成績頁自己有兩欄同名時都要保留，那是老師真的開了兩欄。
-        if is_coursework and name.casefold() in names:
+        if item.get("kind") != "grade" and first_key in seen:
             continue
-        names.add(name.casefold())
-        seen[name] = seen.get(name, 0) + 1
-        # 用名稱當代號，不用學校的編號：老師插入欄位時，後面每一欄的編號都會變。
-        key = f"{seen[name]}:{name}"
-        custom_weight = custom_weights.get(key)  # 沒有自己填就是 None
-        school_weight = weight
-        if custom_weight is not None:
-            weight = custom_weight
-        rows.append({
-            "id": item.get("id"),
-            "key": key,
-            "name": name,
-            "weight": weight,
-            "school_weight_text": format_number(school_weight) if school_weight is not None else None,
-            "custom_weight_text": format_number(custom_weight) if custom_weight is not None else None,
-            "weight_text": format_number(weight) if weight is not None else None,
-            "grade_text": item["grade_text"],
-            "score": parse_score(item["grade_text"]),
-            "percent": score_percent(parse_score(item["grade_text"])),
-            "kind": item.get("kind"),
-            "from_coursework": is_coursework,
-        })
+        seen[first_key] = seen.get(first_key, 0) + 1
+        key = item_key(name, seen[first_key])
+        rows.append(make_row(key, item, edits.get(key, {})))
+        used.add(key)
+
+    # 使用者自己新增的項目排在最後。學校後來公布同名的成績時，上面已經合併成一列，這裡就不再列。
+    for key, edit in edits.items():
+        if edit.get("name") and key not in used:
+            rows.append(make_row(key, {}, edit))
     return rows
 
 
@@ -153,8 +215,8 @@ def summarize(rows: list[dict]) -> dict | None:
     assumed_maximum = False  # 有沒有用到「滿分 100」的假設
     has_text_grade = False  # 有沒有「有比重但成績不是數字」的項目
     for row in rows:
-        if not row["weight"]:
-            continue  # 沒寫比重，或比重是 0，都不列入計算
+        if not row["weight"] or row["grade_text"] is None:
+            continue  # 沒寫比重、比重是 0，或還沒有成績，都不列入計算
         if row["score"] is None:
             has_text_grade = True
             continue  # 成績不是數字，沒辦法換算

@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ecourse.db import Database
 from ecourse.db import models as m
-from ecourse.grades import GRADE_SCOPE, build_rows, summarize
+from ecourse.grades import GRADE_SCOPE, build_rows, clean_grade, item_key, same_grade, split_weight, summarize
 from ecourse.platforms import managed_platform_url
 from ecourse.vault import Vault
 
@@ -610,10 +610,13 @@ class Service:
         for source_id, outcome in found:
             scans[source_id] = json.loads(outcome)[0]
 
-        custom_weights = {}  # 課程來源編號 -> {項目代號: 使用者自己填的比重}
+        edits = {}  # 課程來源編號 -> {項目代號: 使用者自己改的內容}
         with self.db.session() as session:
-            for saved in session.scalars(select(m.GradeWeight).where(m.GradeWeight.owner_id == owner_id)):
-                custom_weights.setdefault(saved.source_course_id, {})[saved.item_key] = saved.weight
+            for saved in session.scalars(select(m.GradeEdit).where(m.GradeEdit.owner_id == owner_id).order_by(m.GradeEdit.created_at, m.GradeEdit.item_key)):
+                edits.setdefault(saved.source_course_id, {})[saved.item_key] = {
+                    "name": saved.name, "weight": saved.weight,
+                    "grade_text": saved.grade_text, "school_grade_text": saved.school_grade_text,
+                }
 
         result = []  # 每門課一筆
         for course in self.list_courses(owner_id):
@@ -624,7 +627,7 @@ class Service:
                 if source["selection_state"] == "selected":
                     selected_source_id = source["id"]
             scan_state = scans.get(selected_source_id)  # 這個來源的讀取結果；從沒讀過就是 None
-            rows = build_rows(items_by_course.get(course["id"], []), custom_weights.get(selected_source_id))
+            rows = build_rows(items_by_course.get(course["id"], []), edits.get(selected_source_id))
             result.append({
                 "id": course["id"],
                 "display_name": course["display_name"],
@@ -636,8 +639,12 @@ class Service:
             })
         return result
 
-    def set_grade_weights(self, owner_id: str, group_id: str, weights: dict[str, float | None]) -> dict:
-        """Save the weights an owner typed in; None goes back to the school's own weight."""
+    def save_grade_edits(self, owner_id: str, group_id: str, items: list[dict], removed: list[str]) -> dict:
+        """Save the grades and weights an owner typed in. The school's own values are never changed.
+
+        Each item has key, name, grade, weight and school_grade. An empty grade or weight goes back to
+        the school's value, and an item without a key is a new one. ``removed`` lists added items to delete.
+        """
         course = None  # 使用者自己的這門課；找不到代表不存在，或是別人的課
         for candidate in self.list_grades(owner_id):
             if candidate["id"] == group_id:
@@ -645,42 +652,87 @@ class Service:
         if course is None or course["source_id"] is None:
             raise NotFoundError("找不到課程。")
 
-        rows = {}  # 項目代號 -> 成績
+        rows = {}  # 項目代號 -> 目前顯示的成績
+        old_total = 0.0  # 儲存前的比重總和
         for row in course["rows"]:
             rows[row["key"]] = row
-        for key in weights:
-            if key not in rows:
-                raise ConflictError("成績項目已經變更。")  # 開著頁面的期間，成績被學校收回或改名
+            old_total += row["weight"] or 0.0
+        for key in removed:
+            if key not in rows or not rows[key]["added"]:
+                raise ConflictError("成績項目已經變更。")  # 只能刪自己新增的，學校的不能刪
 
-        wanted = {}  # 項目代號 -> 要存的比重；None 代表不存，用學校的
-        total = 0.0  # 存完之後，這門課所有項目的比重總和
-        for key, row in rows.items():
+        changes = {}  # 項目代號 -> 要存進資料庫的內容；None 代表不用存，用學校的就好
+        new_weights = {}  # 項目代號 -> 儲存後的比重
+        for item in items:
+            key = item["key"]
+            if key is None:
+                name = " ".join((item["name"] or "").split())
+                if not name:
+                    raise ValidationError("請填新項目的名稱。")
+                key = item_key(split_weight(name)[0])
+                if key in changes or (key in rows and key not in removed):
+                    raise ValidationError("已經有同名的項目，請直接改那一項，或換一個名稱。")
+                row = {"added": True, "name": name, "school_grade_text": None, "school_weight_text": None}
+            else:
+                # 開著頁面的期間，成績可能被學校收回或改名。
+                if key in changes or key in removed or key not in rows:
+                    raise ConflictError("成績項目已經變更。")
+                row = rows[key]
+
             school_weight = float(row["school_weight_text"]) if row["school_weight_text"] is not None else None
-            weight = row["weight"]
-            if key in weights:
-                custom_weight = weights[key]
-                if custom_weight is not None:
-                    custom_weight = round(custom_weight, 2)
-                # 填的跟學校一樣就不用存，之後學校改比重才會跟著變。
-                wanted[key] = None if custom_weight == school_weight else custom_weight
-                weight = school_weight if custom_weight is None else custom_weight
+            weight = item["weight"]
+            if weight is not None:
+                weight = round(weight, 2)
+            new_weights[key] = school_weight if weight is None else weight
+            if weight == school_weight:
+                weight = None  # 填的跟學校一樣就不用存，之後學校改比重才會跟著變
+
+            grade_text = None  # 使用者自己的成績；留白就是 None
+            if (item["grade"] or "").strip():
+                grade_text = clean_grade(item["grade"], row["school_grade_text"])
+                if grade_text is None:
+                    raise ValidationError("成績請填數字，例如 83 或 43/50。")
+                if not row["added"] and same_grade(grade_text, row["school_grade_text"]):
+                    grade_text = None  # 跟學校一樣，同樣不用存
+
+            changes[key] = None
+            if row["added"] or weight is not None or grade_text is not None:
+                changes[key] = {
+                    "weight": weight,
+                    "grade_text": grade_text,
+                    # 記下使用者改的當時看到的學校成績，之後學校改了才知道要提醒。
+                    "school_grade_text": item["school_grade"] if grade_text is not None else None,
+                }
+                if row["added"]:
+                    changes[key]["name"] = row["name"]
+
+        total = 0.0  # 儲存後的比重總和
+        for key, row in rows.items():
+            if key not in new_weights and key not in removed:
+                total += row["weight"] or 0.0
+        for weight in new_weights.values():
             total += weight or 0.0
-        if total > 100.01:
+        # 學校自己的比重就超過 100% 時，只要沒有變得更多，還是可以改成績。
+        if total > 100.01 and total > old_total + 0.001:
             raise ValidationError("比重加起來超過 100%，請檢查後再儲存。")
 
         with self.db.session() as session:
             saved = {}  # 項目代號 -> 資料庫裡已經有的那一列
-            for record in session.scalars(select(m.GradeWeight).where(m.GradeWeight.source_course_id == course["source_id"])):
+            for record in session.scalars(select(m.GradeEdit).where(m.GradeEdit.source_course_id == course["source_id"])):
                 saved[record.item_key] = record
-            for key, custom_weight in wanted.items():
+            for key in removed:
+                changes.setdefault(key, None)
+            for key, change in changes.items():
                 record = saved.get(key)
-                if custom_weight is None:
+                if change is None:
                     if record is not None:
                         session.delete(record)
-                elif record is not None:
-                    record.weight = custom_weight
-                else:
-                    session.add(m.GradeWeight(owner_id=owner_id, source_course_id=course["source_id"], item_key=key, weight=custom_weight))
+                    continue
+                if record is None:
+                    record = m.GradeEdit(owner_id=owner_id, source_course_id=course["source_id"], item_key=key)
+                    session.add(record)
+                for field, value in change.items():
+                    setattr(record, field, value)
         return {"course_id": group_id, "total": round(total, 2)}
 
     def list_course_materials(self, owner_id: str, group_id: str) -> list[dict]:

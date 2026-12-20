@@ -154,9 +154,17 @@ class CourseSelectionBody(BaseModel):
     expected_version: int = Field(ge=1)
 
 
-class GradeWeightsBody(BaseModel):
-    # 項目代號 -> 比重（0 到 100）；null 代表用學校的比重。
-    weights: dict[str, Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)] | None] = Field(min_length=1, max_length=200)
+class GradeEditBody(BaseModel):
+    key: str | None = Field(default=None, max_length=560)  # 項目代號；null 代表這是新增的項目
+    name: str | None = Field(default=None, max_length=100)  # 只有新增的項目需要
+    grade: str | None = Field(default=None, max_length=40)  # 留白代表用學校的成績
+    weight: Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)] | None = None  # 留白代表用學校的比重
+    school_grade: str | None = Field(default=None, max_length=1000)  # 使用者改的當時看到的學校成績
+
+
+class GradeEditsBody(BaseModel):
+    items: list[GradeEditBody] = Field(default=[], max_length=200)
+    removed: list[str] = Field(default=[], max_length=200)  # 要刪除的自己新增的項目
 
 
 class ManualEventBody(BaseModel):
@@ -557,9 +565,12 @@ def create_app(settings=None) -> FastAPI:
         if body.selection_state not in {"selected", "disabled", "pending", "none"}: raise HTTPException(422, "validation_error")
         return _data(request, service.set_course_selection(auth[0].id, course_id, body.source_id, body.selection_state, body.expected_version))
 
-    @app.put("/api/v1/courses/{course_id}/grade-weights")
-    def grade_weights(course_id: str, body: GradeWeightsBody, request: Request, auth=Depends(require_write)):
-        return _data(request, service.set_grade_weights(auth[0].id, course_id, body.weights))
+    @app.put("/api/v1/courses/{course_id}/grade-edits")
+    def grade_edits(course_id: str, body: GradeEditsBody, request: Request, auth=Depends(require_write)):
+        items = []  # 每一項轉成字典，service 不需要認識 pydantic
+        for item in body.items:
+            items.append(item.model_dump())
+        return _data(request, service.save_grade_edits(auth[0].id, course_id, items, body.removed))
 
     @app.get("/api/v1/items")
     def items(request: Request, user=Depends(owner)):
@@ -800,7 +811,7 @@ def create_app(settings=None) -> FastAPI:
                 # 這次沒看到成績頁，但還留著以前從成績頁抓到的成績，要提醒使用者可能過期。
                 course["stale"] = False
                 for row in course["rows"]:
-                    if not row["from_coursework"] and course["scan_state"] in {"failed", "closed", "empty"}:
+                    if not row["from_coursework"] and not row["added"] and course["scan_state"] in {"failed", "closed", "empty"}:
                         course["stale"] = True
                 graded.append(course)
             else:

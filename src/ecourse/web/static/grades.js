@@ -1,4 +1,4 @@
-// 成績頁有兩個功能需要 JavaScript：目標試算的拉桿，和自己填比重的視窗。
+// 成績頁有兩個功能需要 JavaScript：目標試算的拉桿，和編輯成績的視窗。
 
 // 把「平均要 {needed} 分」這種句子裡的 {名稱} 換成數字。句子由伺服器翻譯好，放在 data 屬性裡。
 const fillIn = (sentence, values) => sentence.replace(/\{(\w+)\}/g, (_match, name) => values[name]);
@@ -47,44 +47,109 @@ for (const box of document.querySelectorAll("[data-grade-goal]")) {
   bar.classList.add("has-target");
 }
 
-// 自己填比重：開啟視窗、即時顯示合計，存好後重新整理頁面。api、withForm、saveFlash 在 app.js。
-for (const button of document.querySelectorAll("[data-weights]")) {
-  const dialog = document.getElementById(button.dataset.weights);
+// 編輯成績：改的內容另外存，學校的成績不會被改掉。api、withForm、notice、saveFlash 在 app.js。
+for (const dialog of document.querySelectorAll("dialog.grade-edits")) {
   const form = dialog.querySelector("form");
-  const inputs = form.querySelectorAll("input[data-key]");
-  const totalText = form.querySelector(".grade-weight-total");
-  const errorText = form.querySelector(".grade-weight-error");
+  const list = form.querySelector(".grade-edit-list");
+  const template = form.querySelector("template");
+  const totalText = form.querySelector(".grade-edit-total");
+  const errorText = form.querySelector(".grade-edit-error");
+  let startTotal = 0; // 剛打開視窗時的比重合計
 
-  // 每一項用自己填的比重，留白就用學校的，全部加起來。
+  const rows = () => list.querySelectorAll("[data-row]");
+  const gradeInput = row => row.querySelector("input[data-grade]");
+  const weightInput = row => row.querySelector("input[data-weight]");
+
+  // 每一項用自己填的比重，留白就用學校的；準備刪除的不算。
   const total = () => {
     let sum = 0;
-    for (const input of inputs) sum += Number(input.value === "" ? input.dataset.school : input.value);
+    for (const row of rows()) {
+      if (!row.hidden) sum += Number(weightInput(row).value || row.dataset.schoolWeight || 0);
+    }
     return Math.round(sum * 100) / 100;
   };
   const refresh = () => {
+    for (const row of rows()) {
+      const schoolLine = row.querySelector("[data-school-line]");
+      if (schoolLine) schoolLine.hidden = gradeInput(row).value === "" && weightInput(row).value === "";
+    }
     const over = total() > 100;
     totalText.textContent = fillIn(over ? totalText.dataset.over : totalText.dataset.total, {value: total()});
     totalText.classList.toggle("error", over);
     errorText.hidden = true;
   };
 
-  button.addEventListener("click", () => {
-    form.reset(); // 丟掉上次打開後沒有儲存的內容
-    refresh();
-    dialog.showModal();
-  });
+  // 刪除只是先藏起來，按「儲存」才會真的刪；按「取消」就會恢復。
+  const setRemoved = (row, removed) => {
+    row.hidden = removed;
+    for (const input of row.querySelectorAll("input")) input.disabled = removed;
+  };
+  const restore = row => {
+    gradeInput(row).value = "";
+    weightInput(row).value = "";
+  };
+  const addRow = () => {
+    list.append(template.content.cloneNode(true));
+    const name = list.lastElementChild.querySelector("[data-name]");
+    name.focus();
+  };
+
+  for (const button of document.querySelectorAll(`[data-edit="${dialog.id}"]`)) {
+    button.addEventListener("click", () => {
+      // 丟掉上次打開後沒有儲存的內容。
+      for (const row of rows()) {
+        if (row.dataset.key) setRemoved(row, false);
+        else row.remove();
+      }
+      form.reset();
+      refresh();
+      startTotal = total();
+      dialog.showModal();
+      if (rows().length === 0) addRow();
+    });
+  }
   form.addEventListener("input", refresh);
-  form.querySelector("[data-clear]").addEventListener("click", () => {
-    for (const input of inputs) input.value = "";
+  form.addEventListener("click", event => {
+    const row = event.target.closest("[data-row]");
+    if (event.target.closest("[data-add]")) addRow();
+    else if (event.target.closest("[data-restore]")) restore(row);
+    else if (event.target.closest("[data-restore-all]")) {
+      for (const each of rows()) {
+        if (each.querySelector("[data-school-line]")) restore(each);
+      }
+    } else if (event.target.closest("[data-remove]")) {
+      if (row.dataset.key) setRemoved(row, true);
+      else row.remove();
+    } else return;
     refresh();
   });
+
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    if (total() > 100) return; // 合計那一行已經用紅字說明原因
-    const weights = {};
-    for (const input of inputs) weights[input.dataset.key] = input.value === "" ? null : Number(input.value);
+    if (total() > 100 && total() > startTotal) return; // 合計那一行已經用紅字說明原因
+    const items = []; // 每一項的成績和比重
+    const removed = []; // 要刪除的自己新增的項目
+    for (const row of rows()) {
+      if (row.hidden) {
+        removed.push(row.dataset.key);
+        continue;
+      }
+      const grade = gradeInput(row);
+      const weight = weightInput(row).value;
+      const name = row.querySelector("[data-name]"); // 只有這次新增的項目才有
+      if (name && name.value.trim() === "" && grade.value.trim() === "" && weight === "") continue;
+      // 成績沒有動過，就保留當初看到的學校成績，這樣「學校已更新」的提醒才不會不見。
+      const seen = grade.value === grade.defaultValue ? row.dataset.seenGrade : row.dataset.schoolGrade;
+      items.push({
+        key: row.dataset.key || null,
+        name: name ? name.value : null,
+        grade: grade.value.trim() || null,
+        weight: weight === "" ? null : Number(weight),
+        school_grade: seen || null,
+      });
+    }
     try {
-      await withForm(form, () => api(form.dataset.path, {method: "PUT", body: JSON.stringify({weights})}));
+      await withForm(form, () => api(form.dataset.path, {method: "PUT", body: JSON.stringify({items, removed})}));
       saveFlash(form.dataset.saved);
       location.reload();
     } catch (error) {
@@ -92,4 +157,27 @@ for (const button of document.querySelectorAll("[data-weights]")) {
       errorText.hidden = false;
     }
   });
+}
+
+// 使用者改過成績之後，學校又更新了：選擇要用哪一個。
+for (const box of document.querySelectorAll(".grade-changed")) {
+  for (const button of box.querySelectorAll("[data-choose]")) {
+    button.addEventListener("click", async () => {
+      const item = {
+        key: box.dataset.key,
+        grade: button.dataset.choose === "mine" ? box.dataset.mine : null,
+        weight: box.dataset.weight === "" ? null : Number(box.dataset.weight),
+        school_grade: box.dataset.schoolGrade,
+      };
+      button.disabled = true;
+      try {
+        await api(box.dataset.path, {method: "PUT", body: JSON.stringify({items: [item]})});
+        saveFlash(box.dataset.saved);
+        location.reload();
+      } catch (error) {
+        button.disabled = false;
+        notice(error.message, true);
+      }
+    });
+  }
 }

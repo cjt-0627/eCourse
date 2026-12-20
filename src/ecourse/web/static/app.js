@@ -14,7 +14,13 @@ const englishMessages = {
   "帳密已更新，正在重新連接平台。": "Credentials updated. Reconnecting platforms.",
   "全選": "Select all", "取消全選": "Deselect all", "下載已選教材": "Download selected",
   "準備下載教材…": "Preparing materials…",
-  "教材下載逾時，請稍後再試。": "Material download timed out. Please try again."
+  "教材下載逾時，請稍後再試。": "Material download timed out. Please try again.",
+  "請填新項目的名稱。": "Enter a name for the new item.",
+  "已經有同名的項目，請直接改那一項，或換一個名稱。": "An item with this name already exists. Edit that one or choose another name.",
+  "成績請填數字，例如 83 或 43/50。": "Enter the grade as a number, such as 83 or 43/50.",
+  "比重加起來超過 100%，請檢查後再儲存。": "The weights add up to more than 100%. Check them and save again.",
+  "資料已變更，請重新整理。": "The data has changed. Reload the page.",
+  "請檢查輸入欄位。": "Check the fields you filled in."
 };
 const tr = message => locale === "en" ? (englishMessages[message] || message) : message;
 const pendingWrites = new Set();

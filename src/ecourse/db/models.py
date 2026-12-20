@@ -200,15 +200,19 @@ class LearningItem(Base):
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class GradeWeight(Base):
-    """A weight the owner typed in, kept by grade name because remote ids move with the page's columns."""
-    __tablename__ = "grade_weights"
+class GradeEdit(Base):
+    """What the owner typed in for one grade. The school's own values stay untouched in learning_items."""
+    __tablename__ = "grade_edits"
     __table_args__ = (UniqueConstraint("source_course_id", "item_key"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     owner_id: Mapped[str] = mapped_column(ForeignKey("owners.id", ondelete="CASCADE"), index=True)
     source_course_id: Mapped[str] = mapped_column(ForeignKey("course_sources.id", ondelete="CASCADE"))
-    item_key: Mapped[str] = mapped_column(String(560))
-    weight: Mapped[float] = mapped_column(Float)
+    item_key: Mapped[str] = mapped_column(String(560))  # the grade's name; remote ids move with the page's columns
+    name: Mapped[str | None] = mapped_column(String(100))  # only for items the owner added
+    weight: Mapped[float | None] = mapped_column(Float)
+    grade_text: Mapped[str | None] = mapped_column(String(80))
+    school_grade_text: Mapped[str | None] = mapped_column(Text)  # the school's grade when the owner typed theirs
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 

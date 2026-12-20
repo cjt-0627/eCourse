@@ -8,13 +8,14 @@ from pathlib import Path
 import httpx
 import pytest
 from sqlalchemy import inspect, select
+from sqlalchemy import text as sql
 
 import ecourse.db
 from ecourse.adapters.base import CourseItem, FetchResult
 from ecourse.adapters.eeclass import EeclassAdapter, _assignment_detail
 from ecourse.adapters.elearn import ElearnAdapter, _grade_text
-from ecourse.db.models import CourseGroup, CourseSelection, CourseSource, GradeWeight, LearningItem, Owner, PlatformConnection, SyncJob, SyncScope
-from ecourse.grades import GRADE_SCOPE, build_rows, format_number, parse_score, split_weight, summarize
+from ecourse.db.models import CourseGroup, CourseSelection, CourseSource, GradeEdit, LearningItem, Owner, PlatformConnection, SyncJob, SyncScope
+from ecourse.grades import GRADE_SCOPE, build_rows, clean_grade, format_number, item_key, parse_score, same_grade, split_weight, summarize
 from ecourse.parsing.html import parse_eeclass_activity_page
 from ecourse.services import Service
 from ecourse.worker import Worker
@@ -190,11 +191,15 @@ def test_elearn_reports_how_the_gradebook_answered(response, state, reason, coun
     assert sum(item.kind == "grade" for item in result.records) == count
 
 
+def edit(weight=None, grade_text=None, seen=None, name=None):
+    return {"name": name, "weight": weight, "grade_text": grade_text, "school_grade_text": seen}
+
+
 def test_own_weights_replace_the_school_weights_by_name():
     items = [grade("Lab (0%)", "90", 1), grade("Lab (0%)", "70", 2), grade("Midterm (20%)", "80", 3), grade("期末考", "60", 4, kind="quiz")]
-    rows = build_rows(items, {"2:Lab": 10.0, "1:Midterm": 0.0, "1:期末考": 30.5, "1:已經不在的項目": 50.0})
+    rows = build_rows(items, {"2:lab": edit(10.0), "1:midterm": edit(0.0), "1:期末考": edit(30.5), "1:已經不在的項目": edit(50.0)})
     assert [(row["key"], row["weight_text"], row["school_weight_text"], row["custom_weight_text"]) for row in rows] == [
-        ("1:Lab", "0", "0", None), ("2:Lab", "10", "0", "10"), ("1:Midterm", "0", "20", "0"), ("1:期末考", "30.5", None, "30.5"),
+        ("1:lab", "0", "0", None), ("2:lab", "10", "0", "10"), ("1:midterm", "0", "20", "0"), ("1:期末考", "30.5", None, "30.5"),
     ]
     summary = summarize(rows)
     assert (summary["published_weight"], summary["earned"]) == ("40.5", "25.3")  # 7 from the second Lab, 18.3 from the final
@@ -202,7 +207,45 @@ def test_own_weights_replace_the_school_weights_by_name():
     moved = [grade("新的一欄 (0%)", "50", 1)]  # the teacher inserted a column, so every later remote id changed
     for position, item in enumerate(items[:3], 2):
         moved.append({**item, "id": "new", "remote_item_id": f"score:1:{position}:{item['title']}"})
-    assert {row["key"]: row["weight_text"] for row in build_rows(moved, {"2:Lab": 10.0})}["2:Lab"] == "10"
+    assert {row["key"]: row["weight_text"] for row in build_rows(moved, {"2:lab": edit(10.0)})}["2:lab"] == "10"
+
+
+def test_own_grade_is_used_but_the_school_grade_is_kept():
+    items = [grade("Midterm (50%)", "81")]
+    row = build_rows(items, {"1:midterm": edit(grade_text="90", seen="81")})[0]
+    assert (row["grade_text"], row["school_grade_text"], row["custom_grade_text"], row["percent"]) == ("90", "81", "90", "90")
+    assert row["school_changed"] is False and summarize([row])["earned"] == "45"
+
+    items[0]["grade_text"] = "85"  # the teacher corrected it afterwards
+    row = build_rows(items, {"1:midterm": edit(grade_text="90", seen="81")})[0]
+    assert row["school_changed"] is True and row["grade_text"] == "90"  # the owner's value stays until they choose
+
+    items[0]["grade_text"] = "90.0"  # now both agree, so there is nothing left to choose
+    row = build_rows(items, {"1:midterm": edit(grade_text="90", seen="81")})[0]
+    assert row["school_changed"] is False and row["custom_grade_text"] is None
+
+
+def test_added_item_merges_with_the_school_item_of_the_same_name():
+    own = {"1:final exam": edit(30.0, name="Final Exam"), "1:report": edit(20.0, "88", name="Report")}
+    rows = build_rows([grade("Midterm (50%)", "80")], own)
+    assert [(row["name"], row["added"], row["grade_text"]) for row in rows] == [("Midterm", False, "80"), ("Final Exam", True, None), ("Report", True, "88")]
+    summary = summarize(rows)  # an item without a grade still counts as unpublished
+    assert (summary["published_weight"], summary["progress"]["remaining"], summary["progress"]["has_text_grade"]) == ("70", "30", False)
+
+    rows = build_rows([grade("Midterm (50%)", "80"), grade("Final  exam (30%)", "70", 2), grade("Report", "60", 3)], own)
+    assert [(row["name"], row["added"], row["grade_text"], row["school_changed"]) for row in rows] == [
+        ("Midterm", False, "80", False), ("Final  exam", False, "70", False), ("Report", False, "88", True),
+    ]
+
+
+def test_grade_text_typed_by_the_owner():
+    assert item_key("  Final   EXAM ") == "1:final exam" and item_key("Lab", 2) == "2:lab"
+    assert clean_grade(" 83 ", "81") == "83" and clean_grade("83", None) == "83"
+    assert clean_grade("45", "40.00 / 50") == "45 / 50"  # a bare number keeps the school's maximum
+    assert clean_grade("9/10", "40 / 50") == "9/10" and clean_grade("90%", "40 / 50") == "90%"
+    for text in ("A+", "", "-5", "8 3", "5/0", "1e9"):
+        assert clean_grade(text, "81") is None
+    assert same_grade("81", "81.00 / 100") and same_grade("A+", "A+ ") and not same_grade("81", "82") and not same_grade("81", None)
 
 
 # --- scores shown on eeclass homework and quiz lists ------------------------
@@ -479,7 +522,7 @@ def test_grades_page_shows_every_course(web):  # noqa: F811
     for name, message in (("歷史", "老師還沒公布成績"), ("體育", "沒有開放這門課的成績頁"), ("化學", "這次沒有讀到成績頁"), ("物理", "還沒檢查過成績頁")):
         assert re.search(f"{name}</strong></a><small>[^<]*{message}", waiting)
     assert "停用課" not in page and "不該出現" not in page
-    assert "當成滿分 100" in page and "比重加起來是 100%" in page
+    assert "沒有寫滿分的成績，計算時當成滿分 100" in page and "比重加起來是 100%" in page
 
     assert re.search(r'<rect class="earned" x="0%" width="25%"', weighted) and re.search(r'<rect class="remaining" x="30%" width="70%"', weighted)
     for label in ("已拿到 25<", "已失去 5<", "還沒公布 70<"):
@@ -522,15 +565,24 @@ def test_grades_page_is_private_to_its_owner_and_translated(web):  # noqa: F811
     assert not re.findall(r"[\u4e00-\u9fff]+", visible)  # every interface string has an English version
 
 
-# --- weights the owner fills in ---------------------------------------------
+# --- grades the owner edits ------------------------------------------------
 
-def put_weights(client, headers, group_id, weights):
-    return client.put(f"/api/v1/courses/{group_id}/grade-weights", headers=headers, json={"weights": weights})
+def item(key=None, grade=None, weight=None, name=None, school_grade=None):  # noqa: F811
+    return {"key": key, "name": name, "grade": grade, "weight": weight, "school_grade": school_grade}
 
 
-def saved_weights(db):
+def save(client, headers, group_id, *items, removed=()):
+    return client.put(f"/api/v1/courses/{group_id}/grade-edits", headers=headers, json={"items": list(items), "removed": list(removed)})
+
+
+def saved(db):
     with db.session() as session:
-        return {record.item_key: record.weight for record in session.scalars(select(GradeWeight))}
+        return {record.item_key: (record.name, record.weight, record.grade_text, record.school_grade_text) for record in session.scalars(select(GradeEdit))}
+
+
+def school_grades(db):
+    with db.session() as session:
+        return sorted((record.title, record.grade_text or "") for record in session.scalars(select(LearningItem)))
 
 
 def test_own_weights_give_a_course_its_progress_bar(web):  # noqa: F811
@@ -538,46 +590,125 @@ def test_own_weights_give_a_course_its_progress_bar(web):  # noqa: F811
     headers = login(client)
     group_id = seed_page(db, owner)["homework"]
     before = section(client.get("/grades").text, "機率")
-    assert "自己填比重" in before and "grade-progress" not in before
-    assert 'data-key="1:期中測驗" data-school="" value=""' in before
+    assert "按「編輯成績」填上" in before and "grade-progress" not in before
+    assert 'data-key="1:期中測驗" data-school-grade="88" data-school-weight="" data-seen-grade=""' in before
 
-    assert put_weights(client, headers, group_id, {"1:期中測驗": 30, "1:HW1": None}).json()["data"]["total"] == 30
+    assert save(client, headers, group_id, item("1:期中測驗", weight=30), item("1:hw1")).json()["data"]["total"] == 30
     after = section(client.get("/grades").text, "機率")
-    assert "調整比重" in after and "已拿到 26.4<" in after and "還沒公布 70<" in after
-    assert "測驗成績 · 自己填的比重 30%" in after and 'data-school="" value="30"' in after
-
-    assert put_weights(client, headers, group_id, {"1:期中測驗": 25.554}).status_code == 200  # changed later, kept to two decimals
-    assert saved_weights(db) == {"1:期中測驗": 25.55}
-    assert put_weights(client, headers, group_id, {"1:期中測驗": None}).status_code == 200
-    assert saved_weights(db) == {} and "grade-progress" not in section(client.get("/grades").text, "機率")
+    assert "已拿到 26.4<" in after and "還沒公布 70<" in after and "測驗成績 · 自己填的比重 30%<" in after
+    assert save(client, headers, group_id, item("1:期中測驗", weight=25.554)).status_code == 200
+    assert saved(db) == {"1:期中測驗": (None, 25.55, None, None)}  # kept to two decimals
+    assert save(client, headers, group_id, item("1:期中測驗")).status_code == 200
+    assert saved(db) == {} and "grade-progress" not in section(client.get("/grades").text, "機率")
 
 
-def test_own_weight_equal_to_the_school_weight_is_not_stored(web):  # noqa: F811
+def test_editing_a_grade_never_changes_the_school_data(web):  # noqa: F811
     client, _settings, db, owner = web
     headers = login(client)
     group_id = seed_page(db, owner)["weighted"]
-    assert put_weights(client, headers, group_id, {"1:Midterm": 20, "1:Lab1": 15}).status_code == 200
-    assert saved_weights(db) == {"1:Lab1": 15}  # Midterm keeps following the school page
+    original = school_grades(db)
+    # A value equal to the school's is not stored, so it keeps following the school page.
+    assert save(client, headers, group_id, item("1:midterm", "90", 20, school_grade="80"), item("1:lab1", "90.0", 15)).status_code == 200
+    assert saved(db) == {"1:midterm": (None, None, "90", "80"), "1:lab1": (None, 15, None, None)}
     weighted = section(client.get("/grades").text, "作業系統")
-    assert "自己填的比重 15%" in weighted and "<small>比重 20%</small>" in weighted
+    assert "<small>比重 20% · 自己改的成績，學校是 80</small>" in weighted and "<small>自己填的比重 15%</small>" in weighted
+    assert '<span class="grade">90</span>' in weighted and "已拿到 31.5<" in weighted  # 90 x 20% + 90 x 15%
+    assert "學校的成績已更新" not in weighted
+    assert school_grades(db) == original
+    assert client.get("/courses/" + group_id + "/grades").text.count("80") >= 1  # the course page still shows the school's grade
 
 
-def test_own_weights_are_checked_before_saving(web):  # noqa: F811
+def test_owner_chooses_when_the_school_updates_an_edited_grade(web):  # noqa: F811
+    client, _settings, db, owner = web
+    headers = login(client)
+    group_id = seed_page(db, owner)["weighted"]
+    save(client, headers, group_id, item("1:midterm", "90", 25, school_grade="80"))
+    with db.session() as session:
+        session.scalar(select(LearningItem).where(LearningItem.title == "Midterm (20%)")).grade_text = "85"
+    page = section(client.get("/grades").text, "作業系統")
+    assert "學校的成績已更新為 85，你填的是 90。" in page and 'data-mine="90" data-weight="25" data-school-grade="85"' in page
+    assert 'data-seen-grade="80"' in page
+
+    # Saving something else from the dialog must not answer the question for the owner.
+    save(client, headers, group_id, item("1:midterm", "90", 25, school_grade="80"), item("1:lab1", "95", school_grade="90"))
+    assert "學校的成績已更新為 85" in client.get("/grades").text
+
+    save(client, headers, group_id, item("1:midterm", "90", 25, school_grade="85"))  # keep mine
+    page = section(client.get("/grades").text, "作業系統")
+    assert "學校的成績已更新" not in page and '<span class="grade">90</span>' in page
+    save(client, headers, group_id, item("1:midterm", None, 25, school_grade="85"))  # use the school's
+    page = section(client.get("/grades").text, "作業系統")
+    assert '<span class="grade">85</span>' in page and "自己填的比重 25%" in page  # the weight stays
+
+
+def test_added_items_can_be_saved_changed_merged_and_removed(web):  # noqa: F811
+    client, _settings, db, owner = web
+    headers = login(client)
+    groups = seed_page(db, owner)
+    waiting = section(client.get("/grades").text, "還沒有成績的課程")
+    assert f'data-edit="edit-{groups["closed"]}"' in waiting  # nothing published yet, but items can be added
+
+    assert save(client, headers, groups["closed"], item(name=" 期末  報告 ", weight=40), item(name="<b>點名</b>", grade="43/50", weight=10)).status_code == 200
+    page = client.get("/grades").text
+    sports = section(page, "體育")
+    assert "<strong>期末 報告</strong><small>自己新增 · 比重 40%</small>" in sports and "還沒有成績</small>" in sports
+    assert "&lt;b&gt;點名&lt;/b&gt;" in sports and "<b>點名" not in sports
+    assert "已拿到 8.6<" in sports and "還沒公布 90<" in sports and "之前抓到的成績" not in sports
+    assert "/items/None" not in page
+
+    assert save(client, headers, groups["closed"], item("1:期末 報告", "95", 40)).status_code == 200
+    assert "已拿到 46.6<" in section(client.get("/grades").text, "體育")
+    with db.session() as session:  # the teacher publishes the same item later
+        source_id = session.scalar(select(CourseSelection.source_id).where(CourseSelection.group_id == groups["closed"]))
+        session.add(LearningItem(owner_id=owner.id, source_course_id=source_id, remote_item_id="score:1:1:期末", kind="grade", title="期末 報告 (40%)", remote_status="graded", grade_text="90"))
+    sports = section(client.get("/grades").text, "體育")
+    assert sports.count("<strong>期末 報告</strong></a>") == 1 and "學校的成績已更新為 90，你填的是 95。" in sports
+    assert "已拿到 46.6<" in sports  # counted once
+
+    assert save(client, headers, groups["closed"], removed=["1:期末 報告"]).status_code == 409  # it is the school's now
+    assert save(client, headers, groups["closed"], removed=["1:<b>點名</b>"]).status_code == 200
+    assert list(saved(db)) == ["1:期末 報告"]
+
+
+def test_replacing_an_added_item_with_the_same_name(web):  # noqa: F811
+    client, _settings, db, owner = web
+    headers = login(client)
+    group_id = seed_page(db, owner)["none"]
+    save(client, headers, group_id, item(name="Report", weight=90))
+    assert save(client, headers, group_id, item(name="report", grade="80", weight=50), removed=["1:report"]).status_code == 200
+    assert saved(db) == {"1:report": ("report", 50, "80", None)}
+
+
+def test_edits_are_checked_before_saving(web):  # noqa: F811
     client, _settings, db, owner = web
     headers = login(client)
     group_id = seed_page(db, owner)["weighted"]  # the school gives 20% and 10%
-    too_much = put_weights(client, headers, group_id, {"1:Midterm": 95})
-    assert too_much.status_code == 422 and "超過 100%" in too_much.json()["message"]
-    for value in (-1, 100.5, "abc"):
-        assert put_weights(client, headers, group_id, {"1:Midterm": value}).status_code == 422
-    assert put_weights(client, headers, group_id, {}).status_code == 422
-    assert put_weights(client, headers, group_id, {"1:不存在": 10}).status_code == 409
-    assert put_weights(client, headers, "missing", {"1:Midterm": 10}).status_code == 404
-    assert put_weights(client, {}, group_id, {"1:Midterm": 10}).status_code == 403  # no CSRF token
-    assert saved_weights(db) == {}
+    for bad, message in (
+        ([item("1:midterm", weight=95)], "超過 100%"),
+        ([item(name="期末", weight=71)], "超過 100%"),
+        ([item("1:midterm", "A+")], "請填數字"),
+        ([item(name="  ", weight=5)], "新項目的名稱"),
+        ([item(name="MIDTERM (5%)", weight=5)], "同名"),
+        ([item(name="期末", weight=5), item(name="期末", weight=6)], "同名"),
+        ([item("1:midterm", weight=-1)], "檢查輸入"), ([item("1:midterm", weight=100.5)], "檢查輸入"),
+        ([item("1:midterm", weight="abc")], "檢查輸入"), ([item(name="長" * 101)], "檢查輸入"),
+    ):
+        answer = save(client, headers, group_id, *bad)
+        assert answer.status_code == 422 and message in answer.json()["message"], bad
+    for stale in ([item("1:不存在", weight=10)], [item("1:midterm"), item("1:midterm")]):
+        assert save(client, headers, group_id, *stale).status_code == 409
+    assert save(client, headers, group_id, removed=["1:midterm"]).status_code == 409  # only added items can be deleted
+    assert save(client, headers, "missing", item("1:midterm", weight=10)).status_code == 404
+    assert save(client, {}, group_id, item("1:midterm", weight=10)).status_code == 403  # no CSRF token
+    assert saved(db) == {}
+
+    with db.session() as session:  # the school's own weights already add up to 110%
+        session.scalar(select(LearningItem).where(LearningItem.title == "Midterm (20%)")).title = "Midterm (100%)"
+    assert save(client, headers, group_id, item("1:midterm", "85")).status_code == 200  # a grade can still be corrected
+    assert save(client, headers, group_id, item("1:lab1", weight=11)).status_code == 422
 
 
-def test_own_weights_are_private_and_removed_with_the_account(web):  # noqa: F811
+def test_edits_are_private_translated_and_removed_with_the_account(web):  # noqa: F811
     client, settings, db, owner = web
     headers = login(client)
     with db.session() as session:
@@ -585,16 +716,23 @@ def test_own_weights_are_private_and_removed_with_the_account(web):  # noqa: F81
         session.add(other); session.flush()
         session.expunge(other)
     other_group = seed_page(db, other)["homework"]
-    assert put_weights(client, headers, other_group, {"1:期中測驗": 10}).status_code == 404
+    assert save(client, headers, other_group, item("1:期中測驗", weight=10)).status_code == 404
+    Service(settings).save_grade_edits(other.id, other_group, [item("1:期中測驗", "99", 40), item(name="別人的項目", weight=5)], [])
+    groups = seed_page(db, owner)
+    page = client.get("/grades").text
+    assert "自己填的比重" not in page and "別人的項目" not in page
 
-    Service(settings).set_grade_weights(other.id, other_group, {"1:期中測驗": 40})
-    seed_page(db, owner)
-    assert "自己填的比重" not in client.get("/grades").text
+    save(client, headers, groups["weighted"], item("1:midterm", "90", 25, school_grade="1"), item(name="Report", weight=5))
+    client.put("/api/v1/settings/language", headers=headers, json={"locale": "en"})
+    english = section(client.get("/grades").text, "作業系統").replace("作業系統", "")
+    assert "the school&#39;s grade is now 80, and you entered 90." in english and "Added by you" in english and "No grade yet" in english
+    assert not re.findall(r"[\u4e00-\u9fff]+", english.replace("(分|%|％)", "").replace("*分?)?", ""))  # labels and placeholders too
+
     Service(settings).delete_account(other.id)
-    assert saved_weights(db) == {}
+    assert set(saved(db)) == {"1:midterm", "1:report"}
 
 
-def test_weights_table_can_be_added_and_removed_without_touching_other_data(backend):
+def test_weights_saved_by_the_previous_version_are_kept(backend):
     from alembic import command
     from alembic.config import Config
 
@@ -602,12 +740,31 @@ def test_weights_table_can_be_added_and_removed_without_touching_other_data(back
     config = Config()
     config.set_main_option("script_location", str(Path(ecourse.db.__file__).parent / "migrations"))
     config.set_main_option("sqlalchemy.url", str(db.url))
+    groups = seed_page(db, owner)
     tables = lambda: set(inspect(db.engine).get_table_names())
 
-    assert "grade_weights" in tables()
-    command.downgrade(config, "0013")
-    assert "grade_weights" not in tables()
+    command.downgrade(config, "0014")
+    assert "grade_weights" in tables() and "grade_edits" not in tables()
+    with db.session() as session:
+        source_id = session.scalar(select(CourseSelection.source_id).where(CourseSelection.group_id == groups["weighted"]))
+        for number, (key, weight) in enumerate((("1:Midterm", 35), ("1:Lab1", 5), ("1:LAB1", 7))):
+            session.execute(sql("INSERT INTO grade_weights VALUES (:id, :owner, :source, :key, :weight, :time)"), {
+                "id": str(number), "owner": owner.id, "source": source_id, "key": key, "weight": weight, "time": f"2026-12-20 10:00:0{number}.000000",
+            })
     db.initialize()
-    assert "grade_weights" in tables()
+    assert "grade_weights" not in tables()
+    assert saved(db) == {"1:midterm": (None, 35, None, None), "1:lab1": (None, 7, None, None)}  # the newer of two equal names
+    service = Service(settings)
+    course = [course for course in service.list_grades(owner.id) if course["id"] == groups["weighted"]][0]
+    assert [row["custom_weight_text"] for row in course["rows"]] == ["35", "7"]
+
+    service.save_grade_edits(owner.id, groups["weighted"], [item(name="自己的", weight=1)], [])
+    command.downgrade(config, "0014")  # added items cannot be kept there, the weights can
+    with db.session() as session:
+        assert session.execute(sql("SELECT COUNT(*) FROM grade_weights")).scalar() == 2
+    command.downgrade(config, "0013")
+    assert not tables() & {"grade_weights", "grade_edits"}
+    db.initialize()
+    assert "grade_edits" in tables() and "grade_weights" not in tables()
     with db.session() as session:
         assert session.get(Owner, owner.id) is not None
