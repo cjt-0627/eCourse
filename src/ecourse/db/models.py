@@ -183,6 +183,7 @@ class LearningItem(Base):
     remote_status: Mapped[str] = mapped_column(String(32), default="unknown")
     remote_status_text: Mapped[str | None] = mapped_column(Text)
     grade_text: Mapped[str | None] = mapped_column(Text)
+    grade_weight: Mapped[float | None] = mapped_column(Float)  # percent of the final grade
     grading_status_text: Mapped[str | None] = mapped_column(Text)
     status_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -109,7 +109,9 @@ def make_row(key: str, item: dict, edit: dict) -> dict:
         name, school_weight = edit["name"], None
     else:
         name, school_weight = split_weight(str(item.get("title") or ""))
-    school_grade = item.get("grade_text")
+        if school_weight is None:
+            school_weight = item.get("grade_weight")  # 作業頁、測驗頁上寫的「成績比重」
+    school_grade = item.get("grade_text") or None  # 還沒有公布就是 None
 
     custom_weight = edit.get("weight")  # 沒有改就是 None
     custom_grade = edit.get("grade_text")
@@ -134,7 +136,7 @@ def make_row(key: str, item: dict, edit: dict) -> dict:
         "custom_grade_text": custom_grade,
         "seen_grade_text": edit.get("school_grade_text"),  # 使用者改成績當時，學校的成績是什麼
         # 使用者改完之後學校的成績又變了，要提醒使用者選一個。
-        "school_changed": custom_grade is not None and not added and not same_grade(edit.get("school_grade_text"), school_grade),
+        "school_changed": custom_grade is not None and school_grade is not None and not same_grade(edit.get("school_grade_text"), school_grade),
         "score": score,
         "percent": score_percent(score),
     }
@@ -147,15 +149,20 @@ def build_rows(items: list[dict], edits: dict[str, dict] | None = None) -> list[
     """
     edits = edits or {}
     gradebook = []  # 成績頁上的項目
-    coursework = []  # 作業、測驗頁面上另外寫的成績
+    coursework = []  # 作業和測驗
+    gradebook_has_weight = False  # 成績頁自己有沒有寫比重
+    graded_names = set()  # 已經有分數的作業和測驗
     for item in items:
-        if not item.get("grade_text"):
-            continue
-        if item.get("kind") == "grade":
-            gradebook.append(item)
-        else:
+        if item.get("kind") != "grade":
             coursework.append(item)
+            if item.get("grade_text"):
+                graded_names.add(item_key(split_weight(str(item.get("title") or ""))[0]))
+        elif item.get("grade_text"):
+            gradebook.append(item)
+            if split_weight(str(item.get("title") or ""))[1]:
+                gradebook_has_weight = True
     gradebook.sort(key=lambda item: page_position(str(item.get("remote_item_id") or "")))
+    coursework.sort(key=lambda item: str(item.get("due_at") or item.get("due_date") or "9999"))  # 照截止時間，沒有的排最後
 
     rows = []  # 最後要顯示的列
     seen = {}  # 名稱 -> 到目前為止出現幾次，用來避免重複，也用來分辨同名的兩欄
@@ -163,9 +170,18 @@ def build_rows(items: list[dict], edits: dict[str, dict] | None = None) -> list[
     for item in gradebook + coursework:
         name = split_weight(str(item.get("title") or ""))[0]
         first_key = item_key(name)  # 當作這個名稱的代表，不分大小寫
-        # 成績頁自己有兩欄同名時都要保留，那是老師真的開了兩欄。
-        if item.get("kind") != "grade" and first_key in seen:
-            continue
+        if item.get("kind") != "grade":
+            # 成績頁自己有兩欄同名時都要保留，那是老師真的開了兩欄；作業跟前面同名就不重複列。
+            if first_key in seen:
+                continue
+            # 成績頁有比重就以它為準。同一份作業在兩邊的名稱常常不一樣，兩邊的比重都用會重複計分。
+            if gradebook_has_weight:
+                item = {**item, "grade_weight": None}
+            if not item.get("grade_text"):
+                if first_key in graded_names:
+                    continue  # 有另一份同名而且有分數的，列那一份
+                if item.get("grade_weight") is None and first_key not in edits:
+                    continue  # 沒有分數也沒有比重，沒有東西可以列
         seen[first_key] = seen.get(first_key, 0) + 1
         key = item_key(name, seen[first_key])
         rows.append(make_row(key, item, edits.get(key, {})))

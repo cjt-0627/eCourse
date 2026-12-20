@@ -551,9 +551,15 @@ def _assignment_detail(item_ref: CourseItem, main_text: str, report_text: str | 
         date_precision=due.precision, source_date_text=due.source_text,
         remote_status=status, remote_status_text=status_text,
         status_evidence="personal_submission_status" if status != "unknown" else None,
-        grade_text=grade,
+        grade_text=grade, grade_weight=_grade_weight(main_text),
     )
     return FetchResult((updated,), (f"{item_ref.kind}_detail",), True)
+
+
+def _grade_weight(text: str) -> float | None:
+    """The "成績比重" field of a homework or quiz page, such as "20%"."""
+    match = re.fullmatch(r"(\d{1,3}(?:\.\d+)?)\s*[%％]", _labeled_value(text, ("成績比重",)) or "")
+    return float(match.group(1)) if match and float(match.group(1)) <= 100 else None
 
 
 def _labeled_value(text: str, labels: tuple[str, ...]) -> str | None:

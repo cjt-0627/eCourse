@@ -15,7 +15,7 @@
         <div class="grade-edit-row" data-row data-key="{{ row.key }}" data-school-grade="{{ row.school_grade_text or '' }}" data-school-weight="{{ row.school_weight_text or '' }}" data-seen-grade="{{ row.seen_grade_text or '' }}">
           <div><strong>{{ row.name }}</strong>
             {% if row.added %}<small>{{ t('自己新增') }} · <button type="button" class="link" data-remove>{{ t('刪除') }}</button></small>
-            {% else %}<small data-school-line hidden>{{ t('學校：') }}{{ row.school_grade_text }} · {% if row.school_weight_text %}{{ t('比重') }} {{ row.school_weight_text }}%{% else %}{{ t('沒有標示比重') }}{% endif %} · <button type="button" class="link" data-restore>{{ t('改回學校的') }}</button></small>{% endif %}
+            {% else %}<small data-school-line hidden>{{ t('學校：') }}{{ row.school_grade_text or t('還沒有成績') }} · {% if row.school_weight_text %}{{ t('比重') }} {{ row.school_weight_text }}%{% else %}{{ t('沒有標示比重') }}{% endif %} · <button type="button" class="link" data-restore>{{ t('改回學校的') }}</button></small>{% endif %}
           </div>
           {{ edit_inputs(row.name, row.custom_grade_text, row.school_grade_text, row.custom_weight_text, row.school_weight_text) }}
         </div>
@@ -77,18 +77,18 @@
     <small data-detail="{{ t('這些成績佔總分 {weight}%，還要再拿 {points} 分，總分才會到 {target} 分。') }}"></small>
   </div>
   {% endif %}
-  {% else %}<p class="fine">{{ t('這門課沒有可以計算的比重，按「編輯成績」填上就能看到總分進度和目標試算。') }}</p>{% endif %}
+  {% elif course.no_scores_yet %}<p class="fine">{{ t('還沒有公布分數，公布後就會開始計算總分。') }}</p>{% else %}<p class="fine">{{ t('這門課沒有可以計算的比重，按「編輯成績」填上就能看到總分進度和目標試算。') }}</p>{% endif %}
   <details class="grade-details">
   <summary><span>{{ t('成績明細') }}</span><small>{{ course.rows|length }} {{ t('項') }}</small></summary>
   <div class="grade-rows">
   {% for row in course.rows %}
   {% set notes=[] %}
-  {% if row.added %}{% set _=notes.append(t('自己新增')) %}{% elif row.from_coursework %}{% set _=notes.append(t('測驗成績') if row.kind == 'quiz' else t('作業成績')) %}{% endif %}
+  {% if row.added %}{% set _=notes.append(t('自己新增')) %}{% elif row.from_coursework %}{% set _=notes.append((t('測驗成績') if row.kind == 'quiz' else t('作業成績')) if row.grade_text else (t('測驗') if row.kind == 'quiz' else t('作業'))) %}{% endif %}
   {% if row.added and row.weight_text %}{% set _=notes.append(t('比重') ~ ' ' ~ row.weight_text ~ '%') %}
   {% elif row.custom_weight_text %}{% set _=notes.append(t('自己填的比重') ~ ' ' ~ row.weight_text ~ '%') %}
   {% elif row.weight_text %}{% set _=notes.append(t('比重') ~ ' ' ~ row.weight_text ~ '%') %}
   {% elif not row.from_coursework %}{% set _=notes.append(t('沒有標示比重')) %}{% endif %}
-  {% if row.custom_grade_text and not row.added %}{% set _=notes.append(t('自己改的成績，學校是') ~ ' ' ~ row.school_grade_text) %}{% endif %}
+  {% if row.custom_grade_text and not row.added %}{% set _=notes.append(t('自己改的成績，學校是') ~ ' ' ~ row.school_grade_text if row.school_grade_text else t('自己填的成績')) %}{% endif %}
   <article class="row"><div>{% if row.id %}<a href="/items/{{ row.id }}?back=/grades"><strong>{{ row.name }}</strong></a>{% else %}<strong>{{ row.name }}</strong>{% endif %}<small>{{ notes|join(' · ') }}</small></div>{% if row.percent is not none %}<svg class="grade-meter" aria-hidden="true"><rect class="track" width="100%" height="100%"/><rect class="earned" width="{{ row.percent }}%" height="100%"/></svg>{% endif %}{% if row.grade_text %}<span class="grade">{{ row.grade_text }}</span>{% else %}<small class="grade-missing">{{ t('還沒有成績') }}</small>{% endif %}</article>
   {% endfor %}
   </div>

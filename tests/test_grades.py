@@ -14,7 +14,7 @@ import ecourse.db
 from ecourse.adapters.base import CourseItem, FetchResult
 from ecourse.adapters.eeclass import EeclassAdapter, _assignment_detail
 from ecourse.adapters.elearn import ElearnAdapter, _grade_text
-from ecourse.db.models import CourseGroup, CourseSelection, CourseSource, GradeEdit, LearningItem, Owner, PlatformConnection, SyncJob, SyncScope
+from ecourse.db.models import CourseGroup, CourseSelection, CourseSource, GradeEdit, ItemPreference, LearningItem, Owner, PlatformConnection, SyncJob, SyncScope
 from ecourse.grades import GRADE_SCOPE, build_rows, clean_grade, format_number, item_key, parse_score, same_grade, split_weight, summarize
 from ecourse.parsing.html import parse_eeclass_activity_page
 from ecourse.services import Service
@@ -248,6 +248,53 @@ def test_grade_text_typed_by_the_owner():
     assert same_grade("81", "81.00 / 100") and same_grade("A+", "A+ ") and not same_grade("81", "82") and not same_grade("81", None)
 
 
+def homework(title, weight, text=None, due=None, kind="assignment"):
+    return {"id": title, "kind": kind, "title": title, "grade_text": text, "grade_weight": weight, "due_at": due, "remote_item_id": title}
+
+
+def test_homework_weight_is_used_and_unscored_homework_is_listed():
+    rows = build_rows([
+        homework("HW2", 20.0, due="2026-12-06T15:59:00+00:00"), homework("HW1", 15.0, "90", "2026-10-06T10:30:00+00:00"),
+        homework("沒寫比重", None), homework("期末專案", 30.0), homework("小考", 5.0, "80", "2026-11-01T00:00:00+00:00", "quiz"),
+    ])
+    assert [(row["name"], row["weight_text"], row["grade_text"]) for row in rows] == [
+        ("HW1", "15", "90"), ("小考", "5", "80"), ("HW2", "20", None), ("期末專案", "30", None),  # by deadline
+    ]
+    summary = summarize(rows)
+    assert (summary["published_weight"], summary["earned"], summary["progress"]["remaining"]) == ("20", "17.5", "80")
+
+
+def test_homework_weight_is_not_counted_twice():
+    # The grade page often lists the same homework under another name.
+    items = [grade("作業一 (10%)", "90"), homework("Homework 1", 10.0, "90"), homework("Homework 2", 10.0)]
+    assert [(row["name"], row["weight_text"]) for row in build_rows(items)] == [("作業一", "10"), ("Homework 1", None)]
+    assert summarize(build_rows(items))["published_weight"] == "10"
+    # What the owner typed is never hidden by that rule.
+    assert build_rows(items, {"1:homework 2": edit(5.0, "70")})[2]["grade_text"] == "70"
+    # A grade page without usable weights does not stop the homework weights.
+    items[0] = grade("作業一 (0%)", "90")
+    assert [row["weight_text"] for row in build_rows(items)] == ["0", "10", "10"]
+    # Same name twice: the one with a score is listed.
+    assert [row["grade_text"] for row in build_rows([homework("HW", 10.0, None, "2026-10-01"), homework("HW", 10.0, "70", "2026-11-01")])] == ["70"]
+
+
+def test_own_grade_on_homework_the_school_has_not_scored():
+    rows = build_rows([homework("HW1", 20.0)], {"1:hw1": edit(grade_text="90")})
+    assert (rows[0]["grade_text"], rows[0]["school_grade_text"], rows[0]["school_changed"]) == ("90", None, False)
+    assert build_rows([homework("HW1", 20.0, "85")], {"1:hw1": edit(grade_text="90")})[0]["school_changed"] is True
+
+
+@pytest.mark.parametrize(("field", "weight"), [
+    ("成績比重\n20%", 20.0), ("成績比重\t12.5 %", 12.5), ("成績比重：20％", 20.0), ("成績比重\n0%", 0.0),
+    ("成績比重\n-", None), ("成績比重\n\n評分方式\n直接打分數", None), ("成績比重\n250%", None), ("說明\n本次成績比重很高，佔 50%", None), ("", None),
+])
+def test_homework_page_weight(field, weight):
+    item = CourseItem("1", "assignment", "HW", "https://eeclass.nthu.edu.tw/course/homework/1")
+    text = f"類型\n個人作業\n繳交期限\n2026-12-06\n已繳交\n125人\n{field}\n評分方式\n直接打分數\n說明\n作業說明"
+    detail = _assignment_detail(item, text, "狀態: 已繳交").records[0]
+    assert detail.grade_weight == weight and detail.grade_text is None
+
+
 # --- scores shown on eeclass homework and quiz lists ------------------------
 
 EXAM_LIST = (Path(__file__).parent / "fixtures/platforms/eeclass_exam_list.html").read_text(encoding="utf-8")
@@ -442,6 +489,22 @@ def test_list_scores_update_without_losing_the_due_date(backend):
     assert listing("1", "quiz", "90") == ("90", "graded")  # regraded
     assert listing("1", "quiz", "") == (None, "unknown")  # withdrawn by the teacher
     assert listing("2", "assignment", "0") == ("0", "not_submitted")  # a zero does not mean it was handed in
+
+
+def test_homework_weight_is_saved_and_kept_when_a_page_cannot_be_read(sync, backend):
+    _settings, db, _owner = backend
+
+    def stored():
+        with db.session() as session:
+            return session.scalar(select(LearningItem.grade_weight).where(LearningItem.remote_item_id == "hw"))
+
+    item = CourseItem("hw", "assignment", "作業", "https://eeclass.nthu.edu.tw/course/homework/1")
+    sync(FetchResult((replace(item, grade_weight=20.0),), ("assignment",), True))
+    assert stored() == 20
+    sync(FetchResult((item,), ("assignment",), True))
+    assert stored() == 20
+    sync(FetchResult((replace(item, grade_weight=0.0),), ("assignment",), True))  # the teacher changed it
+    assert stored() == 0
 
 
 # --- the page ---------------------------------------------------------------
@@ -768,3 +831,69 @@ def test_weights_saved_by_the_previous_version_are_kept(backend):
     assert "grade_edits" in tables() and "grade_weights" not in tables()
     with db.session() as session:
         assert session.get(Owner, owner.id) is not None
+
+
+# --- weights written on homework pages ---------------------------------------
+
+def add_homework(db, group_id, *items):
+    with db.session() as session:
+        source = session.get(CourseSource, session.scalar(select(CourseSelection.source_id).where(CourseSelection.group_id == group_id)))
+        for number, (title, weight, text) in enumerate(items):
+            session.add(LearningItem(
+                owner_id=source.owner_id, source_course_id=source.id, remote_item_id=f"hw{number}", kind="assignment",
+                title=title, remote_status="submitted", grade_weight=weight, grade_text=text,
+            ))
+
+
+def test_course_with_only_homework_weights_is_listed_without_scores(web):  # noqa: F811
+    client, _settings, db, owner = web
+    headers = login(client)
+    groups = seed_page(db, owner)
+    add_homework(db, groups["closed"], ("HW1", 15, None), ("HW2", 20, None))
+    add_homework(db, groups["none"], ("Warm-up", 0, None))
+    page = client.get("/grades").text
+    sports = section(page, "體育")
+    assert "還沒有公布分數，公布後就會開始計算總分。" in sports and "grade-progress" not in sports and "None" not in sports
+    assert sports.count("還沒有成績</small>") == 2 and "<small>作業 · 比重 20%</small>" in sports
+    assert "<strong>歷史</strong></a><small>老師還沒公布成績" in page  # a 0% homework is nothing to show yet...
+    assert 'data-key="1:warm-up"' in section(page, "還沒有成績的課程")  # ...but its weight can be filled in
+
+    assert save(client, headers, groups["closed"], item("1:hw1", "90")).json()["data"]["total"] == 35
+    sports = section(client.get("/grades").text, "體育")
+    assert "已拿到 13.5<" in sports and "還沒公布 85<" in sports and "<small>作業成績 · 比重 15% · 自己填的成績</small>" in sports
+    client.put("/api/v1/settings/language", headers=headers, json={"locale": "en"})
+    english = section(client.get("/grades").text, "體育").replace("體育", "").replace("(分|%|％)", "").replace("*分?)?", "")
+    assert "Assignment · Weight 20%" in english and not re.findall(r"[\u4e00-\u9fff]+", english)
+
+
+def test_upgrade_reads_eeclass_homework_once_more_and_keeps_everything_else(backend):
+    from alembic import command
+    from alembic.config import Config
+
+    settings, db, owner = backend
+    config = Config()
+    config.set_main_option("script_location", str(Path(ecourse.db.__file__).parent / "migrations"))
+    config.set_main_option("sqlalchemy.url", str(db.url))
+    groups = seed_page(db, owner)
+    add_homework(db, groups["closed"], ("HW1", 15, "90"))
+    checked = datetime(2026, 12, 1, tzinfo=UTC)
+    with db.session() as session:
+        elearn = PlatformConnection(owner_id=owner.id, platform="elearn", auth_state="connected", generation=1)
+        session.add(elearn); session.flush()
+        _group, source_id = add_course(session, owner.id, elearn.id, "eLearn 課")
+        session.add(LearningItem(owner_id=owner.id, source_course_id=source_id, remote_item_id="e1", kind="assignment", title="eLearn 作業"))
+        session.flush()
+        for record in session.scalars(select(LearningItem)):
+            record.status_checked_at = checked
+            session.add(ItemPreference(owner_id=owner.id, item_id=record.id, handled_at=checked))
+    with db.session() as session:
+        before = (len(session.scalars(select(LearningItem)).all()), len(session.scalars(select(ItemPreference)).all()))
+
+    command.downgrade(config, "0015")
+    assert "grade_weight" not in {column["name"] for column in inspect(db.engine).get_columns("learning_items")}
+    db.initialize()
+    with db.session() as session:
+        assert (len(session.scalars(select(LearningItem)).all()), len(session.scalars(select(ItemPreference)).all())) == before
+        again = {record.title: record.status_checked_at is None for record in session.scalars(select(LearningItem))}
+    assert again["HW1"] is True and again["期中測驗"] is True
+    assert again["eLearn 作業"] is False and again["Midterm (20%)"] is False

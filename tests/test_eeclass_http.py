@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 import httpx
@@ -129,6 +130,8 @@ def test_timeout_is_a_partial_result_not_a_browser_retry():
 
 def test_assignment_status_comes_from_the_report_page_over_http():
     homework = (FIXTURES / "eeclass_homework.html").read_text()
+    homework, replaced = re.subn(r"(<dt> 成績比重 </dt>\s*<dd>) Fixture text ", r"\1 20% ", homework)
+    assert replaced == 1
     report = (FIXTURES / "eeclass_homework_report.html").read_text()
 
     def handler(request):
@@ -142,6 +145,7 @@ def test_assignment_status_comes_from_the_report_page_over_http():
     assert result.complete
     assert updated.remote_status == "submitted"
     assert updated.remote_status_text == "尚未批改"
+    assert updated.grade_weight == 20
 
 
 BULLETIN_LIST = """

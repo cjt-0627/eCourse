@@ -774,6 +774,8 @@ class Worker:
                         item.remote_status_text = value.get("remote_status_text")
                     item.grade_text = value.get("grade_text")
                     item.grading_status_text = value.get("grading_status_text")
+                    if value.get("grade_weight") is not None:
+                        item.grade_weight = value["grade_weight"]
                     item.status_checked_at = self.clock()
                     item.due_at, item.due_date = due_at, due_date
                     item.closes_at = closes_at

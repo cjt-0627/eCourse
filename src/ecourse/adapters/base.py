@@ -79,6 +79,7 @@ class CourseItem:
     remote_status_text: str | None = None
     status_evidence: str | None = None
     grade_text: str | None = None
+    grade_weight: float | None = None  # percent of the final grade, when the page states it
     grading_status_text: str | None = None
     closes_at: datetime | None = None
     closes_date: date | None = None

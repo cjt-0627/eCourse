@@ -807,7 +807,18 @@ def create_app(settings=None) -> FastAPI:
         assumed_maximum = False  # 有沒有任何一門課用到「滿分 100」的假設
         has_summary = False  # 有沒有任何一門課畫得出總分進度條
         for course in courses:
-            if course["rows"]:
+            has_content = False  # 有沒有值得列在上面的內容：分數、比重，或自己新增的項目
+            weighted = False  # 有沒有任何一項有比重
+            scored = False  # 有比重的項目裡，有沒有任何一項已經有分數
+            for row in course["rows"]:
+                if row["grade_text"] or row["weight"] or row["added"]:
+                    has_content = True
+                if row["weight"]:
+                    weighted = True
+                    if row["grade_text"]:
+                        scored = True
+            course["no_scores_yet"] = weighted and not scored
+            if has_content:
                 # 這次沒看到成績頁，但還留著以前從成績頁抓到的成績，要提醒使用者可能過期。
                 course["stale"] = False
                 for row in course["rows"]:
