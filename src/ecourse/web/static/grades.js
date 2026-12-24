@@ -1,5 +1,16 @@
 function bindGrades() {
   // 成績頁有兩個功能需要 JavaScript：目標試算的拉桿，和編輯成績的視窗。
+  const placeKey = "ecourse_grades_place"; // sessionStorage 裡記住畫面位置用的名稱
+  const editButton = id => document.querySelector(`[data-edit="${id}"]`); // 某一門課的「編輯成績」按鈕
+
+  // 儲存後要重新載入才會有新的成績。先記下這門課在畫面上的高度和展開了哪些明細，載入後再放回去。
+  const reloadInPlace = id => {
+    const open = []; // 展開中的成績明細
+    for (const details of document.querySelectorAll(".grade-details[open]")) open.push(details.id);
+    const place = {id, open, top: editButton(id).getBoundingClientRect().top};
+    try { sessionStorage.setItem(placeKey, JSON.stringify(place)); } catch {}
+    location.reload();
+  };
 
   // 把「平均要 {needed} 分」這種句子裡的 {名稱} 換成數字。句子由伺服器翻譯好，放在 data 屬性裡。
   const fillIn = (sentence, values) => sentence.replace(/\{(\w+)\}/g, (_match, name) => values[name]);
@@ -152,7 +163,7 @@ function bindGrades() {
       try {
         await withForm(form, () => api(form.dataset.path, {method: "PUT", body: JSON.stringify({items, removed})}));
         saveFlash(form.dataset.saved);
-        location.reload();
+        reloadInPlace(dialog.id);
       } catch (error) {
         errorText.textContent = tr(error.message);
         errorText.hidden = false;
@@ -174,7 +185,7 @@ function bindGrades() {
         try {
           await api(box.dataset.path, {method: "PUT", body: JSON.stringify({items: [item]})});
           saveFlash(box.dataset.saved);
-          location.reload();
+          reloadInPlace(box.closest(".grade-course").querySelector("[data-edit]").dataset.edit);
         } catch (error) {
           button.disabled = false;
           notice(error.message, true);
@@ -182,6 +193,24 @@ function bindGrades() {
       });
     }
   }
+
+  // 剛儲存完重新載入：放回原本的位置。要放在最後，等上面的試算區塊都顯示出來，高度才會對。
+  try {
+    const place = JSON.parse(sessionStorage.getItem(placeKey));
+    sessionStorage.removeItem(placeKey);
+    if (place && editButton(place.id)) {
+      // 訊息原本在頁面最上面，留在原位就看不到，所以改成浮在畫面上方，幾秒後收起來。
+      const message = document.querySelector("#notice");
+      const shown = message.textContent;
+      message.classList.add("notice-floating");
+      setTimeout(() => {
+        message.classList.remove("notice-floating");
+        if (message.textContent === shown) message.hidden = true; // 已經換成別的訊息就留著
+      }, 4000);
+      for (const id of place.open) document.getElementById(id)?.setAttribute("open", "");
+      window.scrollBy({top: editButton(place.id).getBoundingClientRect().top - place.top, behavior: "instant"});
+    }
+  } catch {}
 }
 
 bindGrades();
