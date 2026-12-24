@@ -133,6 +133,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   } catch {
     return;
   }
+  if (message?.type === "ecourse-extension-ping" && ECOURSE_ORIGINS.has(appOrigin)) {
+    sendResponse({version: chrome.runtime.getManifest().version});
+    return;
+  }
   if (message?.type !== "ecourse-consume-handoff" || !ECOURSE_ORIGINS.has(appOrigin)) return;
   consumeHandoff(message.handoffToken, sender.tab, appOrigin)
     .then(() => sendResponse({ok: true}))

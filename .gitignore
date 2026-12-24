@@ -19,3 +19,7 @@ htmlcov/
 .backups/
 .docker-runtime/
 /data/
+
+frontend/node_modules/
+frontend/.nuxt-ui/
+src/ecourse/web/static/ui/

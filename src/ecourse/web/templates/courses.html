@@ -2,10 +2,20 @@
 {% block action %}<button data-action="sync">{{ t('更新課程') }}</button>{% endblock %}
 {% block content %}
 {% set rows=data.get('courses',[]) if data else [] %}
-<div class="course-toolbar"><div><strong>{{ rows|length }} {{ t('門課程') }}</strong></div></div>
+{% set en = locale == 'en' %}
+{% set pending = rows|selectattr('selection_required')|list|length %}
+{% if rows %}
+<div class="course-toolbar">
+  <div><strong>{{ 'Course sources' if en else '課程來源' }}</strong>
+    <p class="fine">{{ 'Drag a course or tap an option. Choose “No online platform” to turn off sync for this course.' if en else '拖曳課程或點選卡片上的選項。選擇「不使用線上平台」即可停止同步該課程。' }}</p>
+  </div>
+  <span class="board-progress"><span data-progress>{{ rows|length - pending }}</span> / {{ rows|length }} {{ 'configured' if en else '已設定' }}</span>
+</div>
+{% endif %}
 {% macro course_card(course) %}
 {% set localized_name=course_name(course.get('display_name') or course.get('name'), course.get('course_code')) or t('未命名課程') %}
-<article class="course-card course-tile {{ 'needs-selection' if course.get('selection_required') }}" data-course-id="{{ course.get('id') }}" data-platform="{{ course.get('display_platform') }}">
+<article class="course-card course-tile {{ 'needs-selection' if course.get('selection_required') }}" data-course-id="{{ course.get('id') }}" data-platform="{{ 'pending' if course.selection_required else course.display_platform }}">
+  <span class="course-grip" aria-hidden="true">⠿</span>
   <a class="course-tile-link" href="/courses/{{ course.get('id') }}">
     <h2 title="{{ localized_name }}">{{ localized_name }}</h2>
     {% set info=course_info(course.get('course_code')) if course.get('course_code') else {} %}
@@ -14,19 +24,30 @@
       {% if info.get('teacher') %}<div><dt>{{ t('老師') }}</dt><dd>{{ info.get('teacher') }}</dd></div>{% endif %}
       {% if course.get('course_code') %}<div><dt>{{ t('課號') }}</dt><dd class="course-code">{{ course.get('course_code') }}</dd></div>{% endif %}
     </dl>{% endif %}
-    {% if course.get('selection_required') or course.get('disabled') or course.get('term') %}<span class="course-meta">{% if course.get('selection_required') %}<span class="badge error">{{ t('待設定') }}</span>{% elif course.get('disabled') %}{{ t('不使用線上平台') }}{% endif %}{% if course.get('term') %}<span>{{ course.get('term') }}</span>{% endif %}</span>{% endif %}
-    {% if course.get('selection_required') %}<p class="course-setup-hint">{{ t('選擇資料來源後，即可查看教材與待辦。') }}</p><span class="course-setup-link">{{ t('設定課程') }} →</span>{% endif %}
+    {% if course.term %}<span class="course-meta">{{ course.term }}</span>{% endif %}
   </a>
+  <div class="source-choices" role="group" aria-label="{{ localized_name }}">
+  {% for source in course.sources %}
+    <button type="button" data-choice="{{ source.platform }}" data-source="{{ source.id }}" data-version="{{ source.preference_version }}"
+      aria-pressed="{{ 'true' if not course.selection_required and source.selection_state == 'selected' else 'false' }}">{{ 'eLearn' if source.platform == 'elearn' else 'eeclass' }}</button>
+  {% endfor %}
+  {% if course.sources %}
+    {% set first = course.sources[0] %}
+    <button type="button" data-choice="disabled" data-source="{{ first.id }}" data-version="{{ first.preference_version }}"
+      aria-pressed="{{ 'true' if course.disabled else 'false' }}">{{ t('不使用線上平台') }}</button>
+  {% endif %}
+  </div>
 </article>
 {% endmacro %}
 {% if rows %}
 <section class="course-grid" data-course-grid data-owner="{{ user.id }}" aria-label="{{ t('全部課程') }}">
-{% for platform, label in [('eeclass','eeclass'),('elearn','eLearn'),('disabled',t('不使用線上平台'))] %}
-  <section class="course-platform-lane {{ 'course-platform-disabled' if platform == 'disabled' }}" aria-labelledby="{{ platform }}-courses-heading">
-    <header><h2 id="{{ platform }}-courses-heading">{{ label }}</h2></header>
+{% for platform, label in [('pending',t('待設定')),('eeclass','eeclass'),('elearn','eLearn'),('disabled',t('不使用線上平台'))] %}
+  <section class="course-platform-lane {{ 'course-platform-disabled' if platform == 'disabled' }}" data-column="{{ platform }}" aria-labelledby="{{ platform }}-courses-heading">
+    <header><h2 id="{{ platform }}-courses-heading">{{ label }}</h2><span data-count></span></header>
     <div class="course-platform-cards" data-course-lane="{{ platform }}">
-      {% for course in rows if course.get('display_platform') == platform %}{{ course_card(course) }}{% endfor %}
+      {% for course in rows if ('pending' if course.selection_required else course.display_platform) == platform %}{{ course_card(course) }}{% endfor %}
     </div>
+    <div class="lane-empty">{{ ('All set' if en else '全部設定完成') if platform == 'pending' else ('Drop courses here' if en else '將課程拖到這裡') }}</div>
   </section>
 {% endfor %}
 </section>

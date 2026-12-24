@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import secrets
@@ -14,6 +15,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -291,6 +293,16 @@ def _apply_course_order(courses: list[dict], owner_id: str, raw_cookie: str | No
     ]
 
 
+def _static_prefix(directory: Path) -> str:
+    # The URL covers the entire bundle, including fonts referenced by relative CSS URLs.
+    digest = hashlib.sha256()
+    for path in sorted(directory.rglob("*")):
+        if path.is_file():
+            digest.update(path.relative_to(directory).as_posix().encode())
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return "/static/" + digest.hexdigest()[:16]
+
+
 def create_app(settings=None) -> FastAPI:
     settings = settings or Settings.from_env()
     db, service = Database(settings), Service(settings)
@@ -303,7 +315,12 @@ def create_app(settings=None) -> FastAPI:
     templates = Environment(loader=FileSystemLoader(ROOT / "templates"), autoescape=select_autoescape(["html", "xml"]))
     templates.filters["taipei"] = _taipei
     templates.filters["exp_progress"] = _exp_progress
-    app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+    assets = ROOT / "static"
+    static_prefix = _static_prefix(assets)
+    templates.globals["static_prefix"] = static_prefix
+    files = StaticFiles(directory=assets)
+    app.mount(static_prefix, GZipMiddleware(files, minimum_size=1024, compresslevel=3), name="assets")
+    app.mount("/static", files, name="static")
 
     @app.middleware("http")
     async def security(request: Request, call_next):
@@ -318,8 +335,11 @@ def create_app(settings=None) -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
-        if request.url.path != "/health/live":
+        # Pinned Nuxt UI emerald/slate palette. Only this generated style is allowed inline.
+        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'sha256-wGSASyYmUk42+SJrGcTE8wZAf8NAI6iVHk/Hz1IYKgs='; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        if request.url.path.startswith(static_prefix + "/") and response.status_code == 200:
+            response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+        elif request.url.path != "/health/live":
             response.headers["Cache-Control"] = "no-store"
         extension_origin = f"chrome-extension://{BRAVE_EXTENSION_ID}"
         if request.url.path.startswith("/api/v1/browser-extension/handoffs/") and request.headers.get("origin") == extension_origin:
@@ -712,23 +732,24 @@ def create_app(settings=None) -> FastAPI:
     def language(body: LanguageBody, request: Request, auth=Depends(require_write)):
         return _data(request, service.update_locale(auth[0].id, body.locale))
 
-    def render(template: str, *, title: str, active: str, data, auth) -> HTMLResponse:
+    def render(request: Request, template: str, *, title: str, active: str, data, auth) -> HTMLResponse:
         locale = normalize_locale(auth[0].locale)
         t = translator(locale)
-        first_run = service.initial_sync_status(auth[0].id)
+        partial = request.headers.get("X-eCourse-View") == "main"
+        first_run = None if partial else service.initial_sync_status(auth[0].id)
         return HTMLResponse(templates.get_template(template).render(
-            title=t(title), active=active, data=data, user=auth[0], first_run=first_run,
+            title=t(title), active=active, data=data, user=auth[0], first_run=first_run, partial=partial,
             csrf_token=auth[1].csrf_token, locale=locale, t=t,
             course_name=lambda name, code=None: localized_course_name(name, locale, code),
             course_info=lambda code: app.state.course_catalog.describe(code, locale),
         ))
 
     def page(template: str, title: str, active: str, load, *, pass_request: bool = False):
-        async def endpoint(request: Request):
+        def endpoint(request: Request):
             auth = authenticate_session(db, request.cookies.get(SESSION_COOKIE))
             if auth is None: return RedirectResponse("/login", 303)
             data = load(auth[0].id, request) if pass_request else load(auth[0].id)
-            return render(template, title=title, active=active, data=data, auth=auth)
+            return render(request, template, title=title, active=active, data=data, auth=auth)
         return endpoint
 
     def todo_data(owner_id, request: Request | None = None):
@@ -921,7 +942,7 @@ def create_app(settings=None) -> FastAPI:
             source["external_url"] = _school_url(source.get("source_url"))
         for announcement in data.get("announcements", []):
             announcement["external_url"] = _school_url(announcement.get("source_url"))
-        return render("course_detail.html", title=COURSE_SECTION_TITLES[section], active="courses", data=data, auth=auth)
+        return render(request, "course_detail.html", title=COURSE_SECTION_TITLES[section], active="courses", data=data, auth=auth)
 
     @app.get("/items/{item_id}", response_class=HTMLResponse)
     def item_page(item_id: str, request: Request):
@@ -943,7 +964,7 @@ def create_app(settings=None) -> FastAPI:
         back_href, back_label, nav_active = _resolve_detail_back(request, active)
         data["back_href"] = back_href
         data["back_label"] = back_label
-        return render("detail.html", title=title, active=nav_active, data=data, auth=auth)
+        return render(request, "detail.html", title=title, active=nav_active, data=data, auth=auth)
     return app
 
 

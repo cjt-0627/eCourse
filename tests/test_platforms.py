@@ -96,7 +96,7 @@ def test_brave_extension_manifest_has_stable_expected_id_and_narrow_hosts():
     assert 'name.startsWith("moodlesession")' in background
     assert "cookie.partitionKey" in background
     assert "chrome.cookies.getAllCookieStores" in background
-    assert "consumeHandoff(message.handoffToken, sender.tab)" in background
+    assert "consumeHandoff(message.handoffToken, sender.tab, appOrigin)" in background
     assert "details.storeId = storeId" in background
     assert 'searchParams.set("ecourse_handoff", crypto.randomUUID())' in background
     assert 'cookie.secure ? "https" : "http"' not in background

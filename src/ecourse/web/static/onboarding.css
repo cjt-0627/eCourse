@@ -1,3 +1,5 @@
+@layer theme, base, ecourse, components, utilities;
+@layer ecourse {
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .tour{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:1rem;background:var(--canvas)}
 .tour[hidden]{display:none}
@@ -96,3 +98,5 @@
 
 @media (prefers-reduced-motion:reduce){.tour-slide *{animation:none!important}.mk-browser,.st-ok,.mk-saved{opacity:1}.st-bad{display:none}.mk-panel.p1{opacity:1}.mk-cursor{display:none}.spinner{animation:none}}
 @media (max-width:480px){.tour-card{padding:1.2rem 1rem 1rem}.tour-stage{height:210px}.tour-foot{flex-wrap:wrap}}
+
+}

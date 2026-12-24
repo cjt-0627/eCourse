@@ -15,3 +15,7 @@ __pycache__
 *.sqlite*
 *.log
 .DS_Store
+
+frontend/node_modules
+frontend/.nuxt-ui
+src/ecourse/web/static/ui
