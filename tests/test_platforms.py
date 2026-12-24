@@ -74,9 +74,15 @@ def test_brave_extension_manifest_has_stable_expected_id_and_narrow_hosts():
         "https://elearn.nthu.edu.tw/*", "https://eeclass.nthu.edu.tw/*",
         "https://codenoodles.tail1811f4.ts.net/*",
     }
+    assert set(manifest["content_scripts"][0]["matches"]) == {
+        "http://localhost:8765/*", "http://127.0.0.1:8765/*",
+        "https://codenoodles.tail1811f4.ts.net/*",
+    }
     assert "cookies" in manifest["permissions"]
     assert (root / "background.js").is_file() and (root / "bridge.js").is_file()
     background = (root / "background.js").read_text()
+    assert "https://codenoodles.tail1811f4.ts.net:8443" in background
+    assert "new URL(senderUrl).origin" in background
     assert 'url: `https://${host}${path}`' in background
     assert '"http" : "https"' not in background
     assert "chrome.cookies.getAll" in background

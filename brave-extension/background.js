@@ -1,4 +1,8 @@
-const LOCAL_ORIGIN = "http://localhost:8765";
+const ECOURSE_ORIGINS = new Set([
+  "http://localhost:8765",
+  "http://127.0.0.1:8765",
+  "https://codenoodles.tail1811f4.ts.net:8443"
+]);
 
 function cookieDetails(cookie) {
   const host = String(cookie.domain || "").replace(/^\./, "");
@@ -98,8 +102,8 @@ async function cookieStoreForTab(tabId) {
   return stores.find(store => store.tabIds.includes(tabId))?.id || null;
 }
 
-async function consumeHandoff(token, senderTab) {
-  const response = await fetch(`${LOCAL_ORIGIN}/api/v1/browser-extension/handoffs/${encodeURIComponent(token)}`, {
+async function consumeHandoff(token, senderTab, appOrigin) {
+  const response = await fetch(`${appOrigin}/api/v1/browser-extension/handoffs/${encodeURIComponent(token)}`, {
     method: "POST",
     credentials: "omit",
     cache: "no-store"
@@ -123,8 +127,14 @@ async function consumeHandoff(token, senderTab) {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const senderUrl = sender.tab?.url || "";
-  if (message?.type !== "ecourse-consume-handoff" || !senderUrl.startsWith(LOCAL_ORIGIN + "/")) return;
-  consumeHandoff(message.handoffToken, sender.tab)
+  let appOrigin;
+  try {
+    appOrigin = new URL(senderUrl).origin;
+  } catch {
+    return;
+  }
+  if (message?.type !== "ecourse-consume-handoff" || !ECOURSE_ORIGINS.has(appOrigin)) return;
+  consumeHandoff(message.handoffToken, sender.tab, appOrigin)
     .then(() => sendResponse({ok: true}))
     .catch(error => sendResponse({ok: false, message: error.message}));
   return true;
