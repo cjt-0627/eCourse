@@ -72,6 +72,7 @@ def test_brave_extension_manifest_has_stable_expected_id_and_narrow_hosts():
     assert set(manifest["host_permissions"]) == {
         "http://localhost:8765/*", "http://127.0.0.1:8765/*",
         "https://elearn.nthu.edu.tw/*", "https://eeclass.nthu.edu.tw/*",
+        "https://codenoodles.tail1811f4.ts.net/*",
     }
     assert "cookies" in manifest["permissions"]
     assert (root / "background.js").is_file() and (root / "bridge.js").is_file()
