@@ -264,15 +264,41 @@ def test_selecting_one_cross_platform_course_source_disables_the_other(web):
     page = client.get("/courses").text
     assert "離散數學" in page and "Discrete Mathematics" not in page
     assert "11510CS135601" in page and "待設定" in page
-    chosen = client.put(f"/api/v1/courses/{group_id}/selection", headers=headers, json={"source_id": first_id, "selection_state": "selected", "expected_version": 1})
+    from bs4 import BeautifulSoup
+    board = BeautifulSoup(page, "html.parser")
+    assert board.select_one('[data-column="disabled"]:not([hidden]) .lane-empty')
+    pending = board.select_one(f'[data-course-lane="pending"] [data-course-id="{group_id}"]')
+    assert {button["data-choice"] for button in pending.select("button")} == {"elearn", "eeclass", "disabled"}
+    # A newly synced course can opt out immediately, without choosing a platform first.
+    skip = pending.select_one('[data-choice="disabled"][aria-pressed="false"]')
+    opted_out = client.put(f"/api/v1/courses/{group_id}/selection", headers=headers, json={
+        "source_id": skip["data-source"], "selection_state": "none", "expected_version": int(skip["data-version"]),
+    })
+    assert opted_out.status_code == 200
+    versions = opted_out.json()["data"]["source_versions"]
+    assert sorted(versions.values()) == [2, 2]
+    assert client.get(f"/api/v1/courses/{group_id}").json()["data"]["display_platform"] == "disabled"
+    chosen = client.put(f"/api/v1/courses/{group_id}/selection", headers=headers, json={
+        "source_id": first_id, "selection_state": "selected", "expected_version": versions[first_id],
+    })
     assert chosen.status_code == 200
+    assert sorted(chosen.json()["data"]["source_versions"].values()) == [2, 3]
+    assert BeautifulSoup(client.get("/courses").text, "html.parser").select_one(
+        f'[data-course-lane="elearn"] [data-course-id="{group_id}"]'
+    )
     loaded = client.get(f"/api/v1/courses/{group_id}").json()["data"]
     states = {source["platform"]: source["selection_state"] for source in loaded["sources"]}
     assert states == {"elearn": "selected", "eeclass": "disabled"}
     assert loaded["display_platform"] == "elearn"
     assert loaded["selection_required"] is False
 
-    disabled = client.put(f"/api/v1/courses/{group_id}/selection", headers=headers, json={"source_id": first_id, "selection_state": "none", "expected_version": 2})
+    none_button = BeautifulSoup(client.get("/courses").text, "html.parser").select_one(
+        f'[data-course-id="{group_id}"] [data-choice="disabled"][aria-pressed="false"]'
+    )
+    disabled = client.put(f"/api/v1/courses/{group_id}/selection", headers=headers, json={
+        "source_id": none_button["data-source"], "selection_state": "none",
+        "expected_version": int(none_button["data-version"]),
+    })
     assert disabled.status_code == 200
     loaded = client.get(f"/api/v1/courses/{group_id}").json()["data"]
     assert loaded["disabled"] is True
@@ -280,21 +306,28 @@ def test_selecting_one_cross_platform_course_source_disables_the_other(web):
     assert loaded["selection_required"] is False
     assert {source["selection_state"] for source in loaded["sources"]} == {"disabled"}
     page = client.get("/courses").text
-    from bs4 import BeautifulSoup
     course_grid = BeautifulSoup(page, "html.parser")
     assert course_grid.select_one('[data-course-lane="eeclass"]') is not None
     assert course_grid.select_one('[data-course-lane="elearn"]') is not None
-    assert course_grid.select_one(f'[data-course-lane="disabled"] [data-course-id="{group_id}"]') is not None
+    offline = course_grid.select_one(f'[data-course-lane="disabled"] [data-course-id="{group_id}"]')
+    assert offline.select_one('[data-choice="disabled"][aria-pressed="true"]')
+    resume = offline.select_one('[data-choice="elearn"][aria-pressed="false"]')
+    assert int(resume["data-version"]) == disabled.json()["data"]["source_versions"][first_id]
     assert 'data-action="course-selection"' not in page
     assert "不使用線上平台" in page
     detail = client.get(f"/courses/{group_id}").text
     assert 'data-state="none"' in detail
     assert 'data-course-grid' in page
+    resumed = client.put(f"/api/v1/courses/{group_id}/selection", headers=headers, json={
+        "source_id": first_id, "selection_state": "selected", "expected_version": int(resume["data-version"]),
+    })
+    assert resumed.status_code == 200
+    assert client.get(f"/api/v1/courses/{group_id}").json()["data"]["display_platform"] == "elearn"
 
     changed = client.put("/api/v1/settings/language", headers=headers, json={"locale": "en"})
     assert changed.status_code == 200
     english_page = client.get("/courses").text
-    assert "Discrete Mathematics" in english_page
+    assert "Discrete Mathematics" in english_page and "No online platform" in english_page
     assert "離散數學" not in english_page and "11510CS135601" in english_page
 
 
@@ -902,3 +935,35 @@ def test_detail_back_link_returns_to_origin_page(web):
     for unsafe in ("https://evil.example/phish", "//evil.example/phish", "javascript:alert(1)", "/unknown/path"):
         fallback = client.get(f"/items/{item_id}", params={"back": unsafe}).text
         assert '<a class="course-back" href="/todos">← 待辦</a>' in fallback
+
+
+def test_only_versioned_assets_are_cached(web):
+    client, *_ = web
+    login_page = client.get("/login")
+    assert login_page.headers["cache-control"] == "no-store"
+    prefix = re.search(r'(/static/[a-f0-9]{16})/theme.js', login_page.text).group(1)
+    asset = client.get(prefix + "/app.js", headers={"Accept-Encoding": "gzip"})
+    assert asset.status_code == 200
+    assert asset.headers["content-encoding"] == "gzip"
+    assert "immutable" in asset.headers["cache-control"]
+    assert asset.content == client.get("/static/app.js").content
+    assert client.get(prefix + "/missing").headers["cache-control"] == "no-store"
+    login(client)
+    for path in ("/courses", "/grades", "/api/v1/courses"):
+        assert client.get(path).headers["cache-control"] == "no-store"
+
+
+def test_navigation_fragment_contains_only_page_content(web):
+    client, *_ = web
+    headers = {"X-eCourse-View": "main"}
+    assert client.get("/courses", headers=headers, follow_redirects=False).status_code == 303
+    login(client)
+    for path, active in [("/courses", "courses"), ("/grades", "grades"), ("/todos", "todos"),
+                         ("/settings/appearance", "settings"), ("/", "dashboard")]:
+        response = client.get(path, headers=headers)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert f'data-view="{active}"' in response.text
+        assert '<main ' in response.text and '<aside' not in response.text
+        assert '<script' not in response.text and '<html' not in response.text
+        assert '<aside' in client.get(path).text

@@ -1,0 +1,45 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import colors from 'tailwindcss/colors'
+import { primary, neutral, fonts } from './src/palette.js'
+
+const require = createRequire(import.meta.url)
+
+// Emit local fonts and static theme overrides without injecting new inline styles.
+export default function themeAssets() {
+  return {
+    name: 'ecourse-theme-assets',
+    enforce: 'post',
+    generateBundle(_, bundle) {
+      const css = bundle['app.css']
+      const rules = []
+      for (const [role, names] of Object.entries({ primary, neutral })) {
+        for (const name of names) {
+          const shades = Object.entries(colors[name]).map(([step, color]) => `--ui-color-${role}-${step}:${color}`)
+          rules.push(`:root[data-${role}="${name}"]{${shades.join(';')}}`)
+          rules.push(`[data-swatch="${name}"]{--swatch:${colors[name][role === 'primary' ? 500 : 600]}}`)
+        }
+      }
+      for (const [id, family] of Object.entries(fonts)) {
+        if (id === 'system') continue
+        const pkg = `@fontsource-variable/${id}`
+        const emit = (fileName, path) => this.emitFile({
+          type: 'asset', fileName, source: readFileSync(require.resolve(pkg + '/' + path))
+        })
+        emit(id + '-LICENSE.txt', 'LICENSE')
+        if (id.endsWith('-tc')) {
+          // Preserve the unicode ranges so each browser requests only the glyphs in use.
+          const faces = readFileSync(require.resolve(pkg + '/index.css'), 'utf8')
+          rules.push(faces.replaceAll(family + ' Variable', family))
+          for (const [, file] of faces.matchAll(/url\(\.\/(files\/[^)]+)\)/g)) emit(file, file)
+        } else {
+          emit(id + '.woff2', `files/${id}-latin-wght-normal.woff2`)
+          rules.push(`@font-face{font-family:"${family}";src:url("./${id}.woff2") format("woff2");font-weight:100 900;font-display:swap}`)
+        }
+        const fallback = id === 'lora' ? '"Songti TC","PMingLiU",serif' : id === 'jetbrains-mono' ? 'monospace' : 'system-ui,sans-serif'
+        rules.push(`:root[data-font="${id}"],[data-specimen="${id}"]{font-family:"${family}",${fallback}}`)
+      }
+      css.source += rules.join('\n')
+    }
+  }
+}

@@ -1,3 +1,4 @@
+{% if not partial %}
 <!doctype html>
 <html lang="{{ locale }}">
 <head>
@@ -5,35 +6,51 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>{{ title }} · eCourse</title>
-  <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
-  <script src="/static/theme.js"></script><link rel="stylesheet" href="/static/app.css">
-  <link rel="stylesheet" href="/static/components.css">
-  <link rel="stylesheet" href="/static/onboarding.css">
+  <link rel="icon" type="image/svg+xml" href="{{ static_prefix|default('/static') }}/logo.svg">
+  <script src="{{ static_prefix|default('/static') }}/theme.js"></script><link rel="stylesheet" href="{{ static_prefix|default('/static') }}/app.css">
+  <link rel="stylesheet" href="{{ static_prefix|default('/static') }}/components.css">
+  <link rel="stylesheet" href="{{ static_prefix|default('/static') }}/onboarding.css">
+  <link rel="stylesheet" href="{{ static_prefix|default('/static') }}/ui/app.css">
+  <script src="{{ static_prefix|default('/static') }}/ui/app.js" defer></script>
 </head>
 <body data-csrf="{{ csrf_token }}" data-locale="{{ locale }}">
   <div class="shell">
-    <aside>
+    {% set destinations = [
+      ('dashboard', '/', t('總覽')),
+      ('todos', '/todos', t('待辦')),
+      ('courses', '/courses', t('課程')),
+      ('grades', '/grades', t('成績')),
+      ('settings', '/settings/connections', t('設定'))
+    ] %}
+    <aside id="navigation" data-destinations='{{ destinations|tojson }}' data-active="{{ active }}"
+           data-name="{{ user.login_name }}" data-label="{{ t('主要導覽') }}"
+           data-tutorial="{{ t('使用教學') }}" data-logout="{{ t('登出') }}">
       <a class="brand" href="/"><svg class="mark" viewBox="3.35 3.35 17.3 17.3" aria-hidden="true"><path d="M4.5 12h15a7.5 7.5 0 1 0-2.2 5.3M12 12v7.5"/></svg><b>Course</b></a>
       <nav aria-label="{{ t('主要導覽') }}">
-        <a class="{{ 'active' if active == 'dashboard' }}" href="/">{{ t('總覽') }}</a>
-        <a class="{{ 'active' if active == 'todos' }}" href="/todos">{{ t('待辦') }}</a>
-        <a class="{{ 'active' if active == 'courses' }}" href="/courses">{{ t('課程') }}</a>
-        <a class="{{ 'active' if active == 'grades' }}" href="/grades">{{ t('成績') }}</a>
-        <a class="{{ 'active' if active == 'settings' }}" href="/settings/connections">{{ t('設定') }}</a>
+        {% for key, href, label in destinations %}
+        <a class="{{ 'active' if active == key }}" href="{{ href }}">{{ label }}</a>
+        {% endfor %}
       </nav>
       <div class="account"><span>{{ user.login_name }}</span><button class="link" data-action="replay-tutorial">{{ t('使用教學') }}</button><button class="link" data-action="logout">{{ t('登出') }}</button></div>
     </aside>
-    <main>
+{% endif %}
+    <main{% if partial %} tabindex="-1" data-view="{{ active }}" data-title="{{ title }} · eCourse"
+      data-locale="{{ locale }}" data-csrf="{{ csrf_token }}" data-build="{{ static_prefix|default('/static') }}"{% endif %}>
       <header><div><h1>{{ title }}</h1></div>{% block action %}{% endblock %}</header>
       <div id="notice" class="notice" role="status" hidden></div>
       {% block content %}{% endblock %}
     </main>
+{% if not partial %}
   </div>
   <nav class="mobile-nav" aria-label="{{ t('手機導覽') }}">
-    <a class="{{ 'active' if active == 'dashboard' }}" href="/">{{ t('總覽') }}</a><a class="{{ 'active' if active == 'todos' }}" href="/todos">{{ t('待辦') }}</a><a class="{{ 'active' if active == 'courses' }}" href="/courses">{{ t('課程') }}</a><a class="{{ 'active' if active == 'grades' }}" href="/grades">{{ t('成績') }}</a><a class="{{ 'active' if active == 'settings' }}" href="/settings/connections">{{ t('設定') }}</a>
+    {% for key, href, label in destinations %}
+    <a class="{{ 'active' if active == key }}" href="{{ href }}">{{ label }}</a>
+    {% endfor %}
   </nav>
   {% include "_onboarding.html" %}
-  <script src="/static/app.js" defer></script>
-  <script src="/static/onboarding.js" defer></script>
+  <script src="{{ static_prefix|default('/static') }}/app.js" defer></script>
+  <script src="{{ static_prefix|default('/static') }}/grades.js" defer></script>
+  <script src="{{ static_prefix|default('/static') }}/onboarding.js" defer></script>
 </body>
 </html>
+{% endif %}

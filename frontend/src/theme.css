@@ -1,0 +1,143 @@
+@import "tailwindcss";
+@import "@nuxt/ui";
+
+/* Keep fallback styles for the server-rendered HTML below Nuxt UI utilities. */
+@layer ecourse {
+  main :is(button, input, a)[data-slot=base]:not([data-choice]),
+  #navigation [data-slot=base], button[data-tour][data-slot=base] {
+    all: revert-layer;
+  }
+}
+
+:root, :root[data-theme] {
+  --ui-radius: .45rem;
+  --ink: var(--ui-text-highlighted);
+  --muted: var(--ui-text-toned);
+  --line: var(--ui-border);
+  --paper: var(--ui-bg);
+  --canvas: var(--ui-bg-muted);
+  --solid: var(--ui-bg);
+  --sidebar: var(--ui-bg);
+  --input: var(--ui-bg);
+  --soft: var(--ui-bg-elevated);
+  --focus: var(--ui-primary);
+  --green: var(--ui-primary);
+  --on-accent: var(--ui-text-inverted);
+  --success: var(--ui-primary);
+  --error: var(--ui-error);
+  accent-color: var(--ui-primary);
+}
+:root:not(.dark) { --ui-primary: var(--ui-color-primary-700); --ui-error: var(--ui-color-error-700) }
+:root.dark { --canvas: var(--ui-color-neutral-950) }
+body { color: var(--ui-text); font-size: .94rem; line-height: 1.6 }
+h1,h2,h3,legend,.row strong { color: var(--ink) }
+main > header { margin-bottom: 1.65rem; padding-bottom: 1.2rem; border-bottom: 1px solid var(--line) }
+h1 { font-size: clamp(1.55rem, 3vw, 2rem); letter-spacing: -.03em }
+h2 { font-weight: 650; letter-spacing: -.015em }
+main > .panel + .panel { margin-top: 1rem }
+main > .grid { align-items: start }
+.panel :is(h2, .row strong) a,.row a { color: inherit; text-decoration: none }
+.panel a:hover strong,.panel h2 a:hover { color: var(--ui-primary) }
+.panel p:not(:last-child) { margin-bottom: .9rem }
+main [data-slot=root]:is(.panel,.course-tile),.stats article[data-slot=root],.login-card[data-slot=root] {
+  padding: 0; min-width: 0; border: none; border-radius: 1rem;
+  box-shadow: 0 0 0 1px var(--line), 0 2px 5px #0f172a05;
+}
+.metric { display: flex; align-items: center; justify-content: space-between; gap: .4rem }
+.metric > span:first-child { color: var(--muted); font-size: .85rem; font-weight: 550 }
+.stats strong { color: var(--ink); font-size: 2rem; font-weight: 650 }
+button, [data-slot=base] { cursor: pointer }
+input[data-slot=base] { cursor: text }
+button[data-slot=base]:disabled { cursor: not-allowed }
+main [data-slot=base]:is(button,a) { justify-content: center; white-space: normal; text-align: center }
+button[data-choice] { justify-content: center; border: 1px solid var(--line); padding: .42rem .25rem; font-size: .78rem }
+button[data-choice]:is(:hover,[aria-pressed=true]) {
+  color: var(--ink);
+  border-color: color-mix(in srgb,var(--tone) 55%,var(--line));
+  background: color-mix(in srgb,var(--tone) 6%,var(--paper));
+}
+button[data-choice][aria-pressed=true]::before { color: color-mix(in srgb,var(--tone) 72%,var(--ink)); font-weight: 700 }
+.course-grid .course-tile { overflow: visible }
+.course-grid .course-tile.sorting { box-shadow: 0 14px 30px #0f172a30 }
+.course-platform-lane { min-width: 0 }
+.course-tabs a,.settings-tabs a { min-width: 0; gap: .4rem }
+.course-tabs [data-slot=base] { padding-inline: .25rem; flex-wrap: wrap }
+.settings-tabs { flex-wrap: wrap }
+.row { flex-wrap: wrap }
+.row > div:first-child { flex: 1 1 11rem }
+.row .actions { justify-content: start }
+.toolbar { flex-wrap: wrap; gap: .75rem }
+.toolbar label { min-width: min(100%, 10rem) }
+select { padding-block: .55rem; font-size: .875rem; border-radius: var(--ui-radius) }
+dialog { margin: auto; max-height: 90dvh; border-radius: 1rem; box-shadow: 0 20px 65px #02061730 }
+dialog::backdrop { background: #02061780; backdrop-filter: blur(4px) }
+.login-page { background: radial-gradient(ellipse at 50% 0%, color-mix(in srgb,var(--ui-primary) 12%,transparent), transparent 62%),var(--canvas) }
+.login-card [data-slot=body] { padding: clamp(1.4rem,4vw,2.25rem) }
+.login-card .brand { color: var(--ink); font-size: 1.6rem }
+.login-card .mark { color: var(--ui-primary) }
+.login-card h1 { margin: 1.6rem 0 1.2rem; font-size: 1.4rem }
+.login-card button[type=submit] { width: 100%; justify-content: center; min-height: 2.75rem }
+.login-card .error:empty { min-height: .5rem }
+@media (max-width: 780px) {
+  .stats [data-slot=body] { padding: 1rem }
+  main > header { margin-bottom: 1.25rem }
+  .row .actions { max-width: 100% }
+  .course-tabs a { font-size: .8rem }
+  .toolbar label { margin: 0 }
+}
+.source-options .source-option[data-slot=base] { flex-direction: column; min-height: 4.5rem; gap: .15rem }
+.source-option small { color: inherit; opacity: .88 }
+button[data-slot=base][data-choice=disabled] { flex-basis: 100% }
+.course-platform-lane [data-slot=body] { padding: 0 }
+@media(max-width: 950px) {
+  .source-choices button[data-slot=base] { min-height: 44px }
+}
+
+:root { --card-radius: calc(var(--ui-radius) * 2); --space: 1 }
+:root[data-radius=none] { --ui-radius: 0px }
+:root[data-radius=small] { --ui-radius: 4px }
+:root[data-radius=medium] { --ui-radius: 7px }
+:root[data-radius=large] { --ui-radius: 10px }
+:root[data-radius=round] { --ui-radius: 14px }
+:root[data-density=compact] { --space: .72 }
+:root[data-density=relaxed] { --space: 1.24 }
+:root[data-font=system] { font-family: system-ui, sans-serif }
+:root[data-radius] :is(.panel,.stats article,.course-tile,.login-card,.course-platform-lane,.empty,.lane-empty,.notice,.settings-tabs,.course-tabs) { border-radius: var(--card-radius) }
+:root[data-radius] :is(.destination,.guide,.logout,.theme-choice,select,.source-choices button) { border-radius: var(--ui-radius) }
+:root[data-density] .row { padding-block: calc(1.1rem * var(--space)) }
+:root[data-density] :is(.stats,main>.grid,.course-grid,.course-platform-cards) { gap: calc(1rem * var(--space)) }
+:root[data-density] :is(.panel,.stats article)>[data-slot=body] { padding: calc(clamp(1rem,2vw,1.5rem) * var(--space)) }
+:root[data-density] .course-tile-link { padding-block: calc(.8rem * var(--space)) }
+
+/* The preview chips and page share the same light/dark surface pairs. */
+[data-neutral="slate"]   { --light-canvas: #e4ecf6; --dark-canvas: #101c30 }
+[data-neutral="gray"]    { --light-canvas: #e9edf0; --dark-canvas: #19222a }
+[data-neutral="zinc"]    { --light-canvas: #e6e5ed; --dark-canvas: #1e1d2a }
+[data-neutral="neutral"] { --light-canvas: #efefef; --dark-canvas: #161616 }
+[data-neutral="stone"]   { --light-canvas: #f1eae0; --dark-canvas: #261e16 }
+[data-neutral="taupe"]   { --light-canvas: #eedfda; --dark-canvas: #2e1c1a }
+[data-neutral="mauve"]   { --light-canvas: #f1e4f1; --dark-canvas: #2d192f }
+[data-neutral="mist"]    { --light-canvas: #dceff0; --dark-canvas: #0c272c }
+[data-neutral="olive"]   { --light-canvas: #e8eddc; --dark-canvas: #202713 }
+:root[data-neutral] {
+  --canvas: var(--light-canvas, var(--ui-bg-muted));
+  --ui-bg: color-mix(in srgb, var(--light-canvas, #fff) 26%, white);
+  --sidebar: color-mix(in srgb, var(--canvas) 60%, white);
+}
+:root.dark[data-neutral] {
+  --canvas: var(--dark-canvas, var(--ui-color-neutral-950));
+  --ui-bg: color-mix(in srgb, var(--canvas) 92%, white);
+  --sidebar: color-mix(in srgb, var(--canvas) 96%, white);
+}
+
+/* The shell stays mounted while a new view is fetched. */
+html { scrollbar-gutter: stable }
+.shell > main:focus { outline: none }
+html[data-loading]::after {
+  content: ""; position: fixed; inset: 0 0 auto; z-index: 100; height: 2px;
+  background: var(--ui-primary); transform-origin: left;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-loading]::after { animation: view-loading 2s ease-out forwards }
+  @keyframes view-loading { from { transform: scaleX(.06) } to { transform: scaleX(.93) } }
+}

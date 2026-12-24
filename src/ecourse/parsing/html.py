@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 from bs4 import BeautifulSoup
 
 from ecourse.adapters.base import Course, CourseContent, CourseItem
+from ecourse.platforms import is_platform_tutorial
 
 
 class _AnchorParser(HTMLParser):
@@ -47,10 +48,6 @@ def _remote_id(url: str, platform: str) -> str | None:
         if match:
             return match.group(1)
     return None
-
-
-def is_platform_tutorial(title: str, platform: str) -> bool:
-    return platform == "elearn" and "".join(title.split()) == "操作教學影片"
 
 
 def parse_courses(html: str, base_url: str, platform: str) -> tuple[Course, ...]:

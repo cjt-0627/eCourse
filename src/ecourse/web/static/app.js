@@ -152,13 +152,38 @@ function renderChallenge(attemptId, platform) {
   box.append(image, form);
 }
 
+// Older extensions only reply to open requests. A missing pong must not block them.
+function checkExtension(status, signal) {
+  const requestId = crypto.randomUUID();
+  const en = locale === "en";
+  status.textContent = en ? "Checking eCourse extension…" : "正在檢查 eCourse 擴充功能…";
+  const timer = setTimeout(() => {
+    status.textContent = en ? "No diagnostic reply. Check site access and extension version (0.1.12 or newer)."
+      : "未收到偵測回覆。請確認擴充功能為 0.1.12 以上，並允許存取此網站。";
+  }, 3000);
+  signal.addEventListener("abort", () => clearTimeout(timer), {once: true});
+  function receive(event) {
+    if (event.source !== window || event.origin !== location.origin ||
+        event.data?.type !== "ecourse-extension-pong" || event.data.requestId !== requestId) return;
+    clearTimeout(timer);
+    window.removeEventListener("message", receive);
+    const version = event.data.version;
+    status.textContent = version
+      ? (en ? "eCourse extension connected · " : "已連接 eCourse 擴充功能 · ") + version
+      : (en ? "Extension loaded but its background service is unavailable." : "擴充功能已載入，但背景服務無回應。");
+  }
+  window.addEventListener("message", receive, {signal});
+  window.postMessage({type: "ecourse-extension-ping", requestId}, location.origin);
+}
+
 function sendExtensionHandoff(handoffToken) {
   return new Promise((resolve, reject) => {
     const requestId = crypto.randomUUID();
     const timeout = setTimeout(() => {
       window.removeEventListener("message", receive);
-      reject(new Error("未侦测到 eCourse Brave 扩充功能，请先安装或重新载入扩充功能。"));
-    }, 8000);
+      reject(new Error(locale === "en" ? "Opening the platform timed out. Check the extension in Settings → Connections."
+        : "開啟平台逾時。請到「設定 → 連接」查看擴充功能狀態。"));
+    }, 20000);
     function receive(event) {
       if (event.source !== window || event.origin !== location.origin) return;
       if (event.data?.type !== "ecourse-extension-result" || event.data?.requestId !== requestId) return;
@@ -186,7 +211,7 @@ async function openManagedPlatform(platform, targetUrl = null) {
 }
 
 async function beginAttempt(attemptId, platform) {
-  const token = (attemptTokens.get(platform) || 0) + 1;
+  const token = Symbol(platform);
   attemptTokens.set(platform, token);
   return watchAttempt(attemptId, platform, token);
 }
@@ -240,6 +265,7 @@ async function watchAttempt(attemptId, platform, token) {
 }
 
 async function watchSync(jobs) {
+  const page = pageController;
   if (!jobs.length) { notice("目前沒有可同步的平台。", true); return; }
   const startedAt = Date.now();
   notice("同步進行中；首次抓取所有課程可能需要幾分鐘…");
@@ -251,6 +277,7 @@ async function watchSync(jobs) {
       notice(error.message, true);
       throw error;
     }
+    if (page.signal.aborted) return;
     if (states.some(job => job.state === "waiting_user")) {
       notice("同步正在等待驗證碼，請到連接設定完成驗證。", true);
       const link = document.createElement("a");
@@ -401,22 +428,6 @@ login?.addEventListener("submit", event => {
   });
 });
 
-document.querySelectorAll("[data-dialog]").forEach(button => button.addEventListener("click", () => {
-  const dialog = document.getElementById(button.dataset.dialog);
-  const form = dialog.querySelector("form");
-  form?.reset();
-  if (form) delete form.dataset.id;
-  const heading = dialog.querySelector("h2");
-  if (heading) heading.textContent = tr("新增手動事件");
-  dialog.showModal();
-}));
-document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => button.closest("dialog").close()));
-const deleteAccountConfirm = document.querySelector("#delete-account-confirm");
-const confirmDeleteAccountButton = document.querySelector("#confirm-delete-account");
-deleteAccountConfirm?.addEventListener("change", () => {
-  if (confirmDeleteAccountButton) confirmDeleteAccountButton.disabled = !deleteAccountConfirm.checked;
-});
-
 function taipeiInput(iso) {
   if (!iso) return "";
   const parts = new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).formatToParts(new Date(iso));
@@ -474,392 +485,524 @@ document.addEventListener("click", async event => {
   finally { button.disabled = false; }
 });
 
-const credentials = document.querySelector("#credentials-form");
-credentials?.addEventListener("submit", event => {
-  event.preventDefault();
-  withForm(credentials, async () => {
-    try {
-      const saved = await api("/api/v1/settings/credentials", {method: "PUT", body: JSON.stringify(Object.fromEntries(new FormData(credentials)))});
-      credentials.reset();
-      const attempts = Object.entries(saved.attempts || {});
-      notice("帳密已更新，正在重新連接平台。");
-      await Promise.all(attempts.map(([platform, result]) => beginAttempt(result.attempt_id, platform)));
-    } catch (error) { notice(error.message, true); }
+let pageController;
+function bindPage() {
+  pageController?.abort();
+  pageController = new AbortController();
+  attemptTokens.clear();
+  document.querySelectorAll("[data-dialog]").forEach(button => button.addEventListener("click", () => {
+    const dialog = document.getElementById(button.dataset.dialog);
+    const form = dialog.querySelector("form");
+    form?.reset();
+    if (form) delete form.dataset.id;
+    const heading = dialog.querySelector("h2");
+    if (heading) heading.textContent = tr("新增手動事件");
+    dialog.showModal();
+  }));
+  document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => button.closest("dialog").close()));
+  const deleteAccountConfirm = document.querySelector("#delete-account-confirm");
+  const confirmDeleteAccountButton = document.querySelector("#confirm-delete-account");
+  deleteAccountConfirm?.addEventListener("change", () => {
+    if (confirmDeleteAccountButton) confirmDeleteAccountButton.disabled = !deleteAccountConfirm.checked;
   });
-});
 
-const eventForm = document.querySelector("#event-form");
-eventForm?.addEventListener("submit", event => {
-  event.preventDefault();
-  withForm(eventForm, async () => {
-    const raw = Object.fromEntries(new FormData(eventForm));
-    const body = {title: raw.title, kind: "exam", date_precision: raw.date_precision, starts_at: raw.starts_at ? `${raw.starts_at}:00+08:00` : null, event_date: raw.event_date || null};
+  const extensionStatus = document.querySelector("[data-extension-status]");
+  if (extensionStatus) checkExtension(extensionStatus, pageController.signal);
+  const credentials = document.querySelector("#credentials-form");
+  credentials?.addEventListener("submit", event => {
+    event.preventDefault();
+    withForm(credentials, async () => {
+      try {
+        const saved = await api("/api/v1/settings/credentials", {method: "PUT", body: JSON.stringify(Object.fromEntries(new FormData(credentials)))});
+        credentials.reset();
+        const attempts = Object.entries(saved.attempts || {});
+        notice("帳密已更新，正在重新連接平台。");
+        await Promise.all(attempts.map(([platform, result]) => beginAttempt(result.attempt_id, platform)));
+      } catch (error) { notice(error.message, true); }
+    });
+  });
+
+  const eventForm = document.querySelector("#event-form");
+  eventForm?.addEventListener("submit", event => {
+    event.preventDefault();
+    withForm(eventForm, async () => {
+      const raw = Object.fromEntries(new FormData(eventForm));
+      const body = {title: raw.title, kind: "exam", date_precision: raw.date_precision, starts_at: raw.starts_at ? `${raw.starts_at}:00+08:00` : null, event_date: raw.event_date || null};
+      try {
+        const id = eventForm.dataset.id;
+        await api(id ? `/api/v1/manual-events/${encodeURIComponent(id)}` : "/api/v1/manual-events", {method: id ? "PATCH" : "POST", body: JSON.stringify(body)});
+        location.reload();
+      } catch (error) { notice(error.message, true); }
+    });
+  });
+
+  const language = document.querySelector("#language-form");
+  language?.querySelectorAll('[name="locale"]').forEach(input => input.addEventListener("change", async () => {
+    if (!input.checked) return;
+    input.disabled = true;
     try {
-      const id = eventForm.dataset.id;
-      await api(id ? `/api/v1/manual-events/${encodeURIComponent(id)}` : "/api/v1/manual-events", {method: id ? "PATCH" : "POST", body: JSON.stringify(body)});
+      await api("/api/v1/settings/language", {method: "PUT", body: JSON.stringify({locale: input.value})});
       location.reload();
-    } catch (error) { notice(error.message, true); }
-  });
-});
+    } catch (error) {
+      input.disabled = false;
+      notice(error.message, true);
+    }
+  }));
 
-const language = document.querySelector("#language-form");
-language?.querySelectorAll('[name="locale"]').forEach(input => input.addEventListener("change", async () => {
-  if (!input.checked) return;
-  input.disabled = true;
-  try {
-    await api("/api/v1/settings/language", {method: "PUT", body: JSON.stringify({locale: input.value})});
-    location.reload();
-  } catch (error) {
-    input.disabled = false;
-    notice(error.message, true);
+  const search = document.querySelector("#todo-search"), status = document.querySelector("#todo-status"), course = document.querySelector("#todo-course"), filterEmpty = document.querySelector("#todo-filter-empty");
+  // "待處理": unsubmitted, unknown, or manually created — excludes overdue.
+  const OPEN_TODO_STATES = new Set(["unknown", "manual", "unsubmitted"]);
+  function filterTodos() {
+    const query = (search?.value || "").trim().toLocaleLowerCase();
+    const todos = document.querySelectorAll(".todo");
+    let visible = 0;
+    todos.forEach(element => {
+      const matches = element.dataset.search.toLocaleLowerCase().includes(query) && (!status?.value || (status.value === "open" ? OPEN_TODO_STATES.has(element.dataset.status) : element.dataset.status === status.value)) && (!course?.value || element.dataset.course === course.value);
+      element.hidden = !matches;
+      // :first-of-type can't see the filter, so mark the first visible row ourselves.
+      element.classList.toggle("first-visible", matches && visible === 0);
+      if (matches) visible += 1;
+    });
+    if (filterEmpty) {
+      if (!todos.length) filterEmpty.hidden = true;
+      else filterEmpty.hidden = visible !== 0;
+    }
   }
-}));
+  search?.addEventListener("input", filterTodos); status?.addEventListener("change", filterTodos); course?.addEventListener("change", filterTodos);
+  const requestedCourse = new URLSearchParams(location.search).get("course");
+  if (course && requestedCourse && [...course.options].some(option => option.value === requestedCourse)) { course.value = requestedCourse; }
+  // Deep links to one item or course must not be hidden by the default filter.
+  if (status && (requestedCourse || new URLSearchParams(location.search).get("item") || new URLSearchParams(location.search).get("manual"))) status.value = "";
+  filterTodos();
+  document.querySelectorAll(".connection[data-attempt]").forEach(row => { const platform=row.querySelector("[data-platform]")?.dataset.platform;if(row.dataset.attempt&&platform)beginAttempt(row.dataset.attempt,platform); });
+  const targetParams = new URLSearchParams(location.search), targetId = targetParams.get("item") || targetParams.get("manual");
+  if (targetId) { const target = document.querySelector(`[data-id="${CSS.escape(targetId)}"]`)?.closest(".todo"); if (target) { target.classList.add("targeted"); target.scrollIntoView({block: "center"}); } }
 
-const search = document.querySelector("#todo-search"), status = document.querySelector("#todo-status"), course = document.querySelector("#todo-course"), filterEmpty = document.querySelector("#todo-filter-empty");
-// "待處理": unsubmitted, unknown, or manually created — excludes overdue.
-const OPEN_TODO_STATES = new Set(["unknown", "manual", "unsubmitted"]);
-function filterTodos() {
-  const query = (search?.value || "").trim().toLocaleLowerCase();
-  const todos = document.querySelectorAll(".todo");
-  let visible = 0;
-  todos.forEach(element => {
-    const matches = element.dataset.search.toLocaleLowerCase().includes(query) && (!status?.value || (status.value === "open" ? OPEN_TODO_STATES.has(element.dataset.status) : element.dataset.status === status.value)) && (!course?.value || element.dataset.course === course.value);
-    element.hidden = !matches;
-    // :first-of-type can't see the filter, so mark the first visible row ourselves.
-    element.classList.toggle("first-visible", matches && visible === 0);
-    if (matches) visible += 1;
-  });
-  if (filterEmpty) {
-    if (!todos.length) filterEmpty.hidden = true;
-    else filterEmpty.hidden = visible !== 0;
-  }
-}
-search?.addEventListener("input", filterTodos); status?.addEventListener("change", filterTodos); course?.addEventListener("change", filterTodos);
-const requestedCourse = new URLSearchParams(location.search).get("course");
-if (course && requestedCourse && [...course.options].some(option => option.value === requestedCourse)) { course.value = requestedCourse; }
-// Deep links to one item or course must not be hidden by the default filter.
-if (status && (requestedCourse || new URLSearchParams(location.search).get("item") || new URLSearchParams(location.search).get("manual"))) status.value = "";
-filterTodos();
-document.querySelectorAll(".connection[data-attempt]").forEach(row => { const platform=row.querySelector("[data-platform]")?.dataset.platform;if(row.dataset.attempt&&platform)beginAttempt(row.dataset.attempt,platform); });
-const targetParams = new URLSearchParams(location.search), targetId = targetParams.get("item") || targetParams.get("manual");
-if (targetId) { const target = document.querySelector(`[data-id="${CSS.escape(targetId)}"]`)?.closest(".todo"); if (target) { target.classList.add("targeted"); target.scrollIntoView({block: "center"}); } }
-
-// Pointer events support both touch and mouse without making course links natively draggable.
-const courseGrid = document.querySelector('[data-course-grid]');
-if (courseGrid) {
-  const key = `ecourse.course-order.v1:${courseGrid.dataset.owner}`;
-  const cards = () => [...courseGrid.querySelectorAll('[data-course-id]')];
-  const status = document.querySelector('[data-sort-status]');
-  const syncOrderCookie = ids => {
+  // Pointer events support both touch and mouse without making course links natively draggable.
+  const courseGrid = document.querySelector('[data-course-grid]');
+  if (courseGrid) {
+    const key = `ecourse.course-order.v1:${courseGrid.dataset.owner}`;
+    const cards = () => [...courseGrid.querySelectorAll('[data-course-id]')];
+    const status = document.querySelector('[data-sort-status]');
+    const syncOrderCookie = ids => {
+      try {
+        const encoded = encodeURIComponent(JSON.stringify({owner: courseGrid.dataset.owner, ids}));
+        if (encoded.length <= 3800) {
+          document.cookie = `ecourse_course_order=${encoded}; Path=/courses; Max-Age=31536000; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`;
+        }
+      } catch {}
+    };
     try {
-      const encoded = encodeURIComponent(JSON.stringify({owner: courseGrid.dataset.owner, ids}));
-      if (encoded.length <= 3800) {
-        document.cookie = `ecourse_course_order=${encoded}; Path=/courses; Max-Age=31536000; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`;
+      const saved = JSON.parse(localStorage.getItem(key) || '[]');
+      if (Array.isArray(saved) && saved.length > 0) {
+        syncOrderCookie(saved);
+        const rank = new Map();
+        saved.forEach(id => {
+          if (typeof id === 'string' && !rank.has(id)) rank.set(id, rank.size);
+        });
+        if (rank.size > 0) {
+          courseGrid.querySelectorAll('[data-course-lane]').forEach(lane => {
+            const laneCards = [...lane.querySelectorAll('[data-course-id]')];
+            const desired = laneCards
+              .map((card, index) => ({card, index, id: card.dataset.courseId}))
+              .sort((a, b) => {
+                const ar = rank.has(a.id) ? rank.get(a.id) : Number.MAX_SAFE_INTEGER;
+                const br = rank.has(b.id) ? rank.get(b.id) : Number.MAX_SAFE_INTEGER;
+                return ar !== br ? ar - br : a.index - b.index;
+              })
+              .map(entry => entry.card);
+            if (desired.some((card, i) => card !== laneCards[i])) {
+              desired.forEach(card => lane.append(card));
+            }
+          });
+        }
       }
     } catch {}
-  };
-  try {
-    const saved = JSON.parse(localStorage.getItem(key) || '[]');
-    if (Array.isArray(saved) && saved.length > 0) {
-      syncOrderCookie(saved);
-      const rank = new Map();
-      saved.forEach(id => {
-        if (typeof id === 'string' && !rank.has(id)) rank.set(id, rank.size);
-      });
-      if (rank.size > 0) {
-        courseGrid.querySelectorAll('[data-course-lane]').forEach(lane => {
-          const laneCards = [...lane.querySelectorAll('[data-course-id]')];
-          const desired = laneCards
-            .map((card, index) => ({card, index, id: card.dataset.courseId}))
-            .sort((a, b) => {
-              const ar = rank.has(a.id) ? rank.get(a.id) : Number.MAX_SAFE_INTEGER;
-              const br = rank.has(b.id) ? rank.get(b.id) : Number.MAX_SAFE_INTEGER;
-              return ar !== br ? ar - br : a.index - b.index;
-            })
-            .map(entry => entry.card);
-          if (desired.some((card, i) => card !== laneCards[i])) {
-            desired.forEach(card => lane.append(card));
-          }
+    const save = card => {
+      const rows = cards();
+      const ids = rows.map(row => row.dataset.courseId);
+      syncOrderCookie(ids);
+      try {
+        localStorage.setItem(key, JSON.stringify(ids));
+        status.textContent = locale === 'en' ? `Order saved · ${rows.indexOf(card) + 1} / ${rows.length}` : `排序已儲存 · 第 ${rows.indexOf(card) + 1} / ${rows.length} 門`;
+      } catch {
+        status.textContent = locale === 'en' ? 'Order changed. Browser storage is unavailable; reloading will reset it.' : '排序已調整，但瀏覽器無法儲存，重新整理後會還原。';
+      }
+    };
+    const columns = [...courseGrid.querySelectorAll('[data-column]')];
+    const refreshBoard = () => {
+      for (const column of columns) {
+        const count = column.querySelectorAll('[data-course-id]').length;
+        column.querySelector('[data-count]').textContent = count;
+      }
+      document.querySelector('[data-progress]').textContent = cards().filter(card => card.dataset.platform !== 'pending').length;
+    };
+    refreshBoard();
+    function restorePosition({card, lane, original}) {
+      // Other cards may have left the lane during a concurrent save.
+      const next = original.slice(original.indexOf(card) + 1).find(row => row.parentElement === lane);
+      lane.insertBefore(card, next ?? null);
+    }
+    function boardError(card, message) {
+      card.querySelector('.assignment-error')?.remove();
+      const error = document.createElement('p');
+      error.className = 'assignment-error';
+      error.setAttribute('role', 'alert');
+      error.textContent = message;
+      card.append(error);
+    }
+    async function assign(card, choice, drop = null) {
+      if (card.ariaBusy === 'true' || choice.getAttribute('aria-pressed') === 'true') return;
+      const platform = choice.dataset.choice;
+      const target = courseGrid.querySelector(`[data-course-lane="${platform}"]`);
+      const lane = card.parentElement;
+      const previous = drop || {card, lane, original: [...lane.children]};
+      const previousPlatform = card.dataset.platform;
+      const selected = card.querySelector('[data-choice][aria-pressed=true]');
+      const keepFocus = document.activeElement === choice && choice.matches(':focus-visible');
+      const display = (value, pressed) => {
+        card.dataset.platform = value;
+        card.classList.toggle('needs-selection', value === 'pending');
+        for (const button of card.querySelectorAll('[data-choice]')) {
+          button.setAttribute('aria-pressed', String(button === pressed));
+        }
+        if (keepFocus) choice.focus({preventScroll: true});
+        refreshBoard();
+      };
+      card.querySelector('.assignment-error')?.remove();
+      card.ariaBusy = 'true';
+      target.insertBefore(card, drop?.before ?? null);
+      display(platform, choice);
+      try {
+        const result = await api(`/api/v1/courses/${encodeURIComponent(card.dataset.courseId)}/selection`, {
+          method: 'PUT', body: JSON.stringify({
+            source_id: choice.dataset.source,
+            selection_state: platform === 'disabled' ? 'none' : 'selected',
+            expected_version: Number(choice.dataset.version)
+          })
         });
+        for (const button of card.querySelectorAll('[data-choice]')) {
+          button.dataset.version = result.source_versions[button.dataset.source];
+        }
+        if (!courseGrid.isConnected) return;
+        save(card);
+        status.textContent = card.querySelector('h2').textContent + ' → ' + choice.textContent;
+      } catch (error) {
+        restorePosition(previous);
+        display(previousPlatform, selected);
+        boardError(card, (locale === 'en' ? 'Could not save. ' : '未能儲存。') + error.message);
+      } finally {
+        card.ariaBusy = 'false';
       }
     }
-  } catch {}
-  const save = card => {
-    const rows = cards();
-    const ids = rows.map(row => row.dataset.courseId);
-    syncOrderCookie(ids);
-    try {
-      localStorage.setItem(key, JSON.stringify(ids));
-      status.textContent = locale === 'en' ? `Order saved · ${rows.indexOf(card) + 1} / ${rows.length}` : `排序已儲存 · 第 ${rows.indexOf(card) + 1} / ${rows.length} 門`;
-    } catch {
-      status.textContent = locale === 'en' ? 'Order changed. Browser storage is unavailable; reloading will reset it.' : '排序已調整，但瀏覽器無法儲存，重新整理後會還原。';
-    }
-  };
-  // Long-press (mouse or touch) lifts the whole card; short taps still open the course.
-  const HOLD_MS = 380, SLOP = 8;
-  let press = null, drag = null, suppressClick = false;
-  const clearPress = () => { if (press) { clearTimeout(press.timer); press.card.classList.remove('pressing'); press = null; } };
-  const follow = event => {
-    drag.card.style.transform = 'none';
-    const r = drag.card.getBoundingClientRect();
-    drag.card.style.transform = `translate(${event.clientX - drag.dx - r.left}px, ${event.clientY - drag.dy - r.top}px)`;
-  };
-  courseGrid.addEventListener('keydown', event => {
-    const link = event.target.closest('.course-tile-link');
-    if (!link || !event.altKey) return;
-    if (!['ArrowLeft','ArrowUp','ArrowRight','ArrowDown','Home','End'].includes(event.key)) return;
-    event.preventDefault();
-    const card = link.closest('[data-course-id]');
-    const lane = card.closest('[data-course-lane]');
-    const rows = [...lane.querySelectorAll('[data-course-id]')], index = rows.indexOf(card);
-    const target = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : index + (['ArrowLeft','ArrowUp'].includes(event.key) ? -1 : 1);
-    if (target < 0 || target >= rows.length || target === index) return;
-    lane.insertBefore(card, target > index ? rows[target].nextSibling : rows[target]);
-    link.focus(); save(card);
-  });
-  courseGrid.addEventListener('pointerdown', event => {
-    const card = event.target.closest('[data-course-id]');
-    if (!card || event.button !== 0 || drag || press) return;
-    card.classList.add('pressing');
-    press = {card, id: event.pointerId, x: event.clientX, y: event.clientY, timer: setTimeout(() => {
-      const p = press; press = null;
-      const r = p.card.getBoundingClientRect();
-      p.card.classList.remove('pressing'); p.card.classList.add('sorting');
-      drag = {card: p.card, id: p.id, lane: p.card.closest('[data-course-lane]'), original: [...p.card.closest('[data-course-lane]').querySelectorAll('[data-course-id]')], dx: p.x - r.left, dy: p.y - r.top, moved: false};
-      suppressClick = true;
-      try { courseGrid.setPointerCapture(p.id); } catch {}
-      navigator.vibrate?.(12);
-    }, HOLD_MS)};
-  });
-  courseGrid.addEventListener('pointermove', event => {
-    if (press && event.pointerId === press.id && Math.hypot(event.clientX - press.x, event.clientY - press.y) > SLOP) clearPress();
-    if (!drag || event.pointerId !== drag.id) return;
-    drag.moved = true;
-    if (event.clientY > window.innerHeight - 65) window.scrollBy(0, 18);
-    if (event.clientY < 65) window.scrollBy(0, -18);
-    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-course-id]');
-    if (target && target !== drag.card && target.closest('[data-course-lane]') === drag.lane) {
-      const rows = [...drag.lane.querySelectorAll('[data-course-id]')];
-      drag.lane.insertBefore(drag.card, rows.indexOf(target) > rows.indexOf(drag.card) ? target.nextSibling : target);
-    }
-    follow(event);
-  });
-  function finish(cancel = false) {
-    clearPress();
-    if (!drag) return;
-    const current = drag; drag = null;
-    if (cancel) current.original.forEach(card => current.lane.append(card));
-    current.card.classList.remove('sorting'); current.card.style.transform = '';
-    if (courseGrid.hasPointerCapture(current.id)) courseGrid.releasePointerCapture(current.id);
-    if (!cancel && current.moved) save(current.card);
-    setTimeout(() => { suppressClick = false; }, 60);
-  }
-  courseGrid.addEventListener('pointerup', () => finish());
-  courseGrid.addEventListener('pointercancel', () => finish(true));
-  courseGrid.addEventListener('lostpointercapture', () => finish(true));
-  // Block page scroll once a card is lifted; before that, scrolling cancels the press.
-  courseGrid.addEventListener('touchmove', event => { if (drag) event.preventDefault(); }, {passive: false});
-  courseGrid.addEventListener('contextmenu', event => { if (press || drag) event.preventDefault(); });
-  courseGrid.addEventListener('dragstart', event => event.preventDefault());
-  courseGrid.addEventListener('click', event => { if (suppressClick) { event.preventDefault(); event.stopPropagation(); } }, true);
-}
-
-const materialsPanel = document.querySelector("#materials[data-course-id]");
-if (materialsPanel) {
-  const courseId = materialsPanel.dataset.courseId;
-  const enterButton = materialsPanel.querySelector('[data-material-action="enter-select"]');
-  const toolbar = materialsPanel.querySelector("[data-material-toolbar]");
-  const countLabel = materialsPanel.querySelector("[data-material-count]");
-  const toggleAllButton = materialsPanel.querySelector('[data-material-action="toggle-all"]');
-  const downloadButton = materialsPanel.querySelector('[data-material-action="download-selected"]');
-  const exitButton = materialsPanel.querySelector('[data-material-action="exit-select"]');
-  const rows = [...materialsPanel.querySelectorAll(".resource-row[data-material-id]")];
-
-  const selected = new Set();
-  let selecting = false;
-  let downloading = false;
-  let anchorIndex = null;
-
-  const formatCount = n => locale === "en" ? `${n} selected` : `已選取 ${n} 項`;
-  const formatProgress = (done, total) => locale === "en" ? `Downloading (${done}/${total})…` : `正在打包教材 (${done}/${total})…`;
-  const formatSuccess = (downloaded, skipped) => {
-    if (locale === "en") {
-      return skipped > 0
-        ? `Started downloading ${downloaded} materials (${skipped} could not be downloaded directly; details included).`
-        : `Started downloading ${downloaded} material${downloaded === 1 ? "" : "s"}.`;
-    }
-    return skipped > 0
-      ? `已開始下載 ${downloaded} 份教材，另有 ${skipped} 份無法直接下載（已附說明）。`
-      : `已開始下載 ${downloaded} 份教材。`;
-  };
-
-  function syncSelectionUI() {
-    rows.forEach((row, index) => {
-      const isSelected = selected.has(index);
-      row.classList.toggle("selected", selecting && isSelected);
-      row.setAttribute("aria-selected", selecting && isSelected ? "true" : "false");
-      const checkbox = row.querySelector(".material-checkbox");
-      if (checkbox) {
-        checkbox.checked = isSelected;
-        checkbox.tabIndex = selecting ? 0 : -1;
-      }
+    courseGrid.addEventListener('click', event => {
+      const choice = event.target.closest('[data-choice]');
+      if (choice) assign(choice.closest('[data-course-id]'), choice);
     });
-    const count = selected.size;
-    if (countLabel) countLabel.textContent = formatCount(count);
-    if (toggleAllButton) {
-      const allSelected = rows.length > 0 && count === rows.length;
-      toggleAllButton.textContent = tr(allSelected ? "取消全選" : "全選");
+    // Touch users can scroll on the card or drag directly from the grip.
+    const HOLD_MS = 380, SLOP = 8;
+    let press = null, drag = null, suppressClick = false;
+    const clearPress = () => { if (press) { clearTimeout(press.timer); press.card.classList.remove('pressing'); press = null; } };
+    const follow = event => {
+      drag.card.style.transform = 'none';
+      const r = drag.card.getBoundingClientRect();
+      drag.card.style.transform = `translate(${event.clientX - drag.dx - r.left}px, ${event.clientY - drag.dy - r.top}px)`;
+    };
+    courseGrid.addEventListener('keydown', event => {
+      const link = event.target.closest('.course-tile-link');
+      if (!link || !event.altKey) return;
+      if (!['ArrowLeft','ArrowUp','ArrowRight','ArrowDown','Home','End'].includes(event.key)) return;
+      event.preventDefault();
+      const card = link.closest('[data-course-id]');
+      const lane = card.closest('[data-course-lane]');
+      const rows = [...lane.querySelectorAll('[data-course-id]')], index = rows.indexOf(card);
+      const target = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : index + (['ArrowLeft','ArrowUp'].includes(event.key) ? -1 : 1);
+      if (target < 0 || target >= rows.length || target === index) return;
+      lane.insertBefore(card, target > index ? rows[target].nextSibling : rows[target]);
+      link.focus(); save(card);
+    });
+    courseGrid.addEventListener('pointerdown', event => {
+      if (!drag) suppressClick = false;
+      const card = event.target.closest('[data-course-id]');
+      if (!card || card.ariaBusy === 'true' || event.button !== 0 || drag || press) return;
+      card.classList.add('pressing');
+      press = {card, id: event.pointerId, x: event.clientX, y: event.clientY, lift: () => {
+        clearTimeout(press.timer);
+        const p = press; press = null;
+        const r = p.card.getBoundingClientRect();
+        p.card.classList.remove('pressing'); p.card.classList.add('sorting');
+        drag = {card: p.card, id: p.id, lane: p.card.closest('[data-course-lane]'), original: [...p.card.closest('[data-course-lane]').querySelectorAll('[data-course-id]')], dx: p.x - r.left, dy: p.y - r.top, moved: false};
+        suppressClick = true;
+        try { courseGrid.setPointerCapture(p.id); } catch {}
+        navigator.vibrate?.(12);
+      }};
+      if (!event.target.closest('button')) press.timer = setTimeout(press.lift, HOLD_MS);
+      if (event.target.closest('.course-grip')) press.lift();
+    });
+    function locateDrop(event) {
+      const hit = document.elementFromPoint(event.clientX, event.clientY);
+      const column = hit?.closest('[data-column]');
+      const platform = column?.dataset.column;
+      const choices = [...drag.card.querySelectorAll('[data-choice]')].filter(button => button.dataset.choice === platform);
+      drag.choice = choices.length === 1 ? choices[0] : null;
+      drag.outside = column !== drag.lane.parentElement;
+      for (const lane of columns) lane.classList.toggle('drop-ready', lane === column && drag.outside && !!drag.choice);
+      const target = hit?.closest('[data-course-id]');
+      drag.before = null;
+      if (drag.outside && target && target.closest('[data-column]') === column) {
+        const rect = target.getBoundingClientRect();
+        drag.before = event.clientY < rect.top + rect.height / 2 ? target : target.nextElementSibling;
+      }
+      return target;
     }
-    if (downloadButton && !downloading) {
-      downloadButton.disabled = count === 0;
-      downloadButton.textContent = tr("下載已選教材");
+    // A fast pointer can leave the board before the first movement is delivered.
+    const pointerOptions = {signal: pageController.signal};
+    document.addEventListener('pointermove', event => {
+      if (press && event.pointerId === press.id && Math.hypot(event.clientX - press.x, event.clientY - press.y) > SLOP) {
+        if (event.pointerType === 'mouse') press.lift();
+        else clearPress();
+      }
+      if (!drag || event.pointerId !== drag.id) return;
+      drag.moved = true;
+      if (event.clientY > window.innerHeight - 65) window.scrollBy(0, 18);
+      if (event.clientY < 65) window.scrollBy(0, -18);
+      const target = locateDrop(event);
+      if (target && target !== drag.card && target.closest('[data-course-lane]') === drag.lane) {
+        const rows = [...drag.lane.querySelectorAll('[data-course-id]')];
+        drag.lane.insertBefore(drag.card, rows.indexOf(target) > rows.indexOf(drag.card) ? target.nextSibling : target);
+      }
+      follow(event);
+    }, pointerOptions);
+    function finish(event, cancel = false) {
+      if (press?.id === event.pointerId) clearPress();
+      if (!drag || event.pointerId !== drag.id) return;
+      if (!cancel && drag.moved) locateDrop(event);
+      const current = drag; drag = null;
+      for (const lane of columns) lane.classList.remove('drop-ready');
+      current.card.classList.remove('sorting');
+      current.card.style.transform = '';
+      if (courseGrid.hasPointerCapture(current.id)) courseGrid.releasePointerCapture(current.id);
+      if (cancel || (current.outside && !current.choice)) {
+        restorePosition(current);
+        if (!cancel) boardError(current.card, locale === 'en' ? 'Drop on an available platform.' : '請拖到這門課可用的平台欄位。');
+      } else if (current.moved) {
+        if (current.outside) assign(current.card, current.choice, current);
+        else save(current.card);
+      }
+      setTimeout(() => { suppressClick = false; }, 60);
     }
+    document.addEventListener('pointerup', event => finish(event), pointerOptions);
+    document.addEventListener('pointercancel', event => finish(event, true), pointerOptions);
+    courseGrid.addEventListener('lostpointercapture', event => {
+      if (event.target === courseGrid) finish(event, true);
+    });
+    // Block page scroll once a card is lifted; before that, scrolling cancels the press.
+    courseGrid.addEventListener('touchmove', event => { if (drag) event.preventDefault(); }, {passive: false});
+    courseGrid.addEventListener('contextmenu', event => { if (press || drag) event.preventDefault(); });
+    courseGrid.addEventListener('dragstart', event => event.preventDefault());
+    courseGrid.addEventListener('click', event => { if (suppressClick) { event.preventDefault(); event.stopPropagation(); } }, true);
   }
 
-  function enterSelectMode() {
-    if (!rows.length) return;
-    selecting = true;
-    selected.clear();
-    anchorIndex = null;
-    materialsPanel.classList.add("selecting");
-    if (enterButton) enterButton.hidden = true;
-    if (toolbar) toolbar.hidden = false;
-    syncSelectionUI();
-  }
+  const materialsPanel = document.querySelector("#materials[data-course-id]");
+  if (materialsPanel) {
+    const courseId = materialsPanel.dataset.courseId;
+    const enterButton = materialsPanel.querySelector('[data-material-action="enter-select"]');
+    const toolbar = materialsPanel.querySelector("[data-material-toolbar]");
+    const countLabel = materialsPanel.querySelector("[data-material-count]");
+    const toggleAllButton = materialsPanel.querySelector('[data-material-action="toggle-all"]');
+    const downloadButton = materialsPanel.querySelector('[data-material-action="download-selected"]');
+    const exitButton = materialsPanel.querySelector('[data-material-action="exit-select"]');
+    const rows = [...materialsPanel.querySelectorAll(".resource-row[data-material-id]")];
 
-  function exitSelectMode() {
-    if (downloading) return;
-    selecting = false;
-    selected.clear();
-    anchorIndex = null;
-    materialsPanel.classList.remove("selecting");
-    if (enterButton) enterButton.hidden = false;
-    if (toolbar) toolbar.hidden = true;
-    syncSelectionUI();
-  }
+    const selected = new Set();
+    let selecting = false;
+    let downloading = false;
+    let anchorIndex = null;
 
-  function selectRange(fromIndex, toIndex, additive) {
-    if (!additive) selected.clear();
-    const start = Math.min(fromIndex, toIndex);
-    const end = Math.max(fromIndex, toIndex);
-    for (let i = start; i <= end; i += 1) selected.add(i);
-  }
+    const formatCount = n => locale === "en" ? `${n} selected` : `已選取 ${n} 項`;
+    const formatProgress = (done, total) => locale === "en" ? `Downloading (${done}/${total})…` : `正在打包教材 (${done}/${total})…`;
+    const formatSuccess = (downloaded, skipped) => {
+      if (locale === "en") {
+        return skipped > 0
+          ? `Started downloading ${downloaded} materials (${skipped} could not be downloaded directly; details included).`
+          : `Started downloading ${downloaded} material${downloaded === 1 ? "" : "s"}.`;
+      }
+      return skipped > 0
+        ? `已開始下載 ${downloaded} 份教材，另有 ${skipped} 份無法直接下載（已附說明）。`
+        : `已開始下載 ${downloaded} 份教材。`;
+    };
 
-  function handleRowSelection(index, event, fromCheckbox) {
-    if (!selecting || downloading) return;
-    const isMeta = event.metaKey || event.ctrlKey;
-    if (event.shiftKey && anchorIndex !== null) {
-      selectRange(anchorIndex, index, isMeta);
-    } else if (isMeta || fromCheckbox) {
-      if (selected.has(index)) selected.delete(index);
-      else selected.add(index);
-      anchorIndex = index;
-    } else {
-      selected.clear();
-      selected.add(index);
-      anchorIndex = index;
+    function syncSelectionUI() {
+      rows.forEach((row, index) => {
+        const isSelected = selected.has(index);
+        row.classList.toggle("selected", selecting && isSelected);
+        row.setAttribute("aria-selected", selecting && isSelected ? "true" : "false");
+        const checkbox = row.querySelector(".material-checkbox");
+        if (checkbox) {
+          checkbox.checked = isSelected;
+          checkbox.tabIndex = selecting ? 0 : -1;
+        }
+      });
+      const count = selected.size;
+      if (countLabel) countLabel.textContent = formatCount(count);
+      if (toggleAllButton) {
+        const allSelected = rows.length > 0 && count === rows.length;
+        toggleAllButton.textContent = tr(allSelected ? "取消全選" : "全選");
+      }
+      if (downloadButton && !downloading) {
+        downloadButton.disabled = count === 0;
+        downloadButton.textContent = tr("下載已選教材");
+      }
     }
-    syncSelectionUI();
-  }
 
-  enterButton?.addEventListener("click", enterSelectMode);
-  exitButton?.addEventListener("click", exitSelectMode);
-
-  toggleAllButton?.addEventListener("click", () => {
-    if (!selecting || downloading) return;
-    if (selected.size === rows.length) {
+    function enterSelectMode() {
+      if (!rows.length) return;
+      selecting = true;
       selected.clear();
       anchorIndex = null;
-    } else {
-      rows.forEach((_, index) => selected.add(index));
-      anchorIndex = rows.length ? 0 : null;
+      materialsPanel.classList.add("selecting");
+      if (enterButton) enterButton.hidden = true;
+      if (toolbar) toolbar.hidden = false;
+      syncSelectionUI();
     }
-    syncSelectionUI();
-  });
 
-  rows.forEach((row, index) => {
-    const checkbox = row.querySelector(".material-checkbox");
-    checkbox?.addEventListener("click", event => {
-      event.stopPropagation();
-      // Keep native checkbox toggle synchronized with our selection state.
-      event.preventDefault();
-      handleRowSelection(index, event, true);
-    });
-    row.addEventListener("click", event => {
+    function exitSelectMode() {
+      if (downloading) return;
+      selecting = false;
+      selected.clear();
+      anchorIndex = null;
+      materialsPanel.classList.remove("selecting");
+      if (enterButton) enterButton.hidden = false;
+      if (toolbar) toolbar.hidden = true;
+      syncSelectionUI();
+    }
+
+    function selectRange(fromIndex, toIndex, additive) {
+      if (!additive) selected.clear();
+      const start = Math.min(fromIndex, toIndex);
+      const end = Math.max(fromIndex, toIndex);
+      for (let i = start; i <= end; i += 1) selected.add(i);
+    }
+
+    function handleRowSelection(index, event, fromCheckbox) {
       if (!selecting || downloading) return;
-      if (event.target.closest("button, a, .material-checkbox")) return;
-      handleRowSelection(index, event, false);
-    });
-  });
-
-  document.addEventListener("keydown", event => {
-    if (!selecting || downloading) return;
-    const tag = (event.target?.tagName || "").toLowerCase();
-    if (tag === "input" && !event.target.classList.contains("material-checkbox")) return;
-    if (tag === "textarea" || tag === "select") return;
-    if (event.key === "Escape") {
-      exitSelectMode();
-    } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
-      event.preventDefault();
-      rows.forEach((_, index) => selected.add(index));
-      anchorIndex = rows.length ? 0 : null;
-      syncSelectionUI();
-    }
-  });
-
-  downloadButton?.addEventListener("click", async () => {
-    if (!selecting || downloading || selected.size === 0) return;
-    const materialIds = [...selected]
-      .sort((a, b) => a - b)
-      .map(index => rows[index].dataset.materialId)
-      .filter(Boolean);
-    if (!materialIds.length) return;
-
-    downloading = true;
-    downloadButton.disabled = true;
-    if (toggleAllButton) toggleAllButton.disabled = true;
-    if (exitButton) exitButton.disabled = true;
-    downloadButton.textContent = tr("準備下載教材…");
-    notice("準備下載教材…");
-
-    try {
-      let job = await api(`/api/v1/courses/${encodeURIComponent(courseId)}/materials/download`, {
-        method: "POST",
-        body: JSON.stringify({material_ids: materialIds}),
-      });
-      for (let attempt = 0; attempt < 360; attempt += 1) {
-        if (job.status === "succeeded" || job.status === "failed") break;
-        const progressText = formatProgress(job.completed || 0, job.total || materialIds.length);
-        downloadButton.textContent = progressText;
-        notice(progressText);
-        await delay(500);
-        job = await api(`/api/v1/downloads/${encodeURIComponent(job.id)}`);
-      }
-      if (job.status === "succeeded" && job.download_url) {
-        const link = document.createElement("a");
-        link.href = job.download_url;
-        link.download = job.filename || "";
-        link.hidden = true;
-        document.body.append(link);
-        link.click();
-        link.remove();
-        notice(formatSuccess(job.downloaded_count || 0, (job.skipped || []).length));
-        downloading = false;
-        exitSelectMode();
-        return;
-      }
-      if (job.status === "failed") {
-        notice(job.error_message || "下載失敗，請稍後再試。", true);
+      const isMeta = event.metaKey || event.ctrlKey;
+      if (event.shiftKey && anchorIndex !== null) {
+        selectRange(anchorIndex, index, isMeta);
+      } else if (isMeta || fromCheckbox) {
+        if (selected.has(index)) selected.delete(index);
+        else selected.add(index);
+        anchorIndex = index;
       } else {
-        notice("教材下載逾時，請稍後再試。", true);
+        selected.clear();
+        selected.add(index);
+        anchorIndex = index;
       }
-    } catch (error) {
-      notice(error.message, true);
-    } finally {
-      downloading = false;
-      if (toggleAllButton) toggleAllButton.disabled = false;
-      if (exitButton) exitButton.disabled = false;
       syncSelectionUI();
     }
-  });
+
+    enterButton?.addEventListener("click", enterSelectMode);
+    exitButton?.addEventListener("click", exitSelectMode);
+
+    toggleAllButton?.addEventListener("click", () => {
+      if (!selecting || downloading) return;
+      if (selected.size === rows.length) {
+        selected.clear();
+        anchorIndex = null;
+      } else {
+        rows.forEach((_, index) => selected.add(index));
+        anchorIndex = rows.length ? 0 : null;
+      }
+      syncSelectionUI();
+    });
+
+    rows.forEach((row, index) => {
+      const checkbox = row.querySelector(".material-checkbox");
+      checkbox?.addEventListener("click", event => {
+        event.stopPropagation();
+        // Keep native checkbox toggle synchronized with our selection state.
+        event.preventDefault();
+        handleRowSelection(index, event, true);
+      });
+      row.addEventListener("click", event => {
+        if (!selecting || downloading) return;
+        if (event.target.closest("button, a, .material-checkbox")) return;
+        handleRowSelection(index, event, false);
+      });
+    });
+
+    document.addEventListener("keydown", event => {
+      if (!selecting || downloading) return;
+      const tag = (event.target?.tagName || "").toLowerCase();
+      if (tag === "input" && !event.target.classList.contains("material-checkbox")) return;
+      if (tag === "textarea" || tag === "select") return;
+      if (event.key === "Escape") {
+        exitSelectMode();
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        rows.forEach((_, index) => selected.add(index));
+        anchorIndex = rows.length ? 0 : null;
+        syncSelectionUI();
+      }
+    }, {signal: pageController.signal});
+
+    downloadButton?.addEventListener("click", async () => {
+      if (!selecting || downloading || selected.size === 0) return;
+      const materialIds = [...selected]
+        .sort((a, b) => a - b)
+        .map(index => rows[index].dataset.materialId)
+        .filter(Boolean);
+      if (!materialIds.length) return;
+
+      downloading = true;
+      downloadButton.disabled = true;
+      if (toggleAllButton) toggleAllButton.disabled = true;
+      if (exitButton) exitButton.disabled = true;
+      downloadButton.textContent = tr("準備下載教材…");
+      notice("準備下載教材…");
+
+      try {
+        let job = await api(`/api/v1/courses/${encodeURIComponent(courseId)}/materials/download`, {
+          method: "POST",
+          body: JSON.stringify({material_ids: materialIds}),
+        });
+        for (let attempt = 0; attempt < 360; attempt += 1) {
+          if (job.status === "succeeded" || job.status === "failed") break;
+          const progressText = formatProgress(job.completed || 0, job.total || materialIds.length);
+          downloadButton.textContent = progressText;
+          notice(progressText);
+          await delay(500);
+          job = await api(`/api/v1/downloads/${encodeURIComponent(job.id)}`);
+        }
+        if (job.status === "succeeded" && job.download_url) {
+          const link = document.createElement("a");
+          link.href = job.download_url;
+          link.download = job.filename || "";
+          link.hidden = true;
+          document.body.append(link);
+          link.click();
+          link.remove();
+          notice(formatSuccess(job.downloaded_count || 0, (job.skipped || []).length));
+          downloading = false;
+          exitSelectMode();
+          return;
+        }
+        if (job.status === "failed") {
+          notice(job.error_message || "下載失敗，請稍後再試。", true);
+        } else {
+          notice("教材下載逾時，請稍後再試。", true);
+        }
+      } catch (error) {
+        notice(error.message, true);
+      } finally {
+        downloading = false;
+        if (toggleAllButton) toggleAllButton.disabled = false;
+        if (exitButton) exitButton.disabled = false;
+        syncSelectionUI();
+      }
+    });
+  }
 }
+
+bindPage();
+document.addEventListener("ecourse:page", bindPage);

@@ -1,3 +1,5 @@
+@layer theme, base, ecourse, components, utilities;
+@layer ecourse {
 .captcha { display: block; width: 240px; max-width: 100%; height: auto; min-height: 56px; margin: 1rem 0; border: 1px solid var(--line); border-radius: .5rem; }
 .actions { display: flex; gap: .5rem; flex-wrap: wrap; justify-content: flex-end; }
 a { color: var(--green); text-decoration-thickness: .08em; text-underline-offset: .16em; }
@@ -115,4 +117,6 @@ button.danger:disabled { opacity: .45; cursor: not-allowed; }
   .grade-edit-row > :first-child { grid-column: 1 / -1; }
   .grade-edit-head > :first-child { display: none; }
   .grade-meter { grid-column: 1 / -1; grid-row: 2; }
+}
+
 }

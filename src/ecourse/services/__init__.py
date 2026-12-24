@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from ecourse.db import Database
 from ecourse.db import models as m
 from ecourse.grades import GRADE_SCOPE, build_rows, clean_grade, item_key, same_grade, split_weight, summarize
-from ecourse.platforms import managed_platform_url
+from ecourse.platforms import is_platform_tutorial, managed_platform_url
 from ecourse.vault import Vault
 
 
@@ -500,30 +500,33 @@ class Service:
         return self.ipc_client
 
     def list_courses(self, owner_id: str) -> list[dict]:
-        from ecourse.parsing.html import is_platform_tutorial
-
         with self.db.session() as session:
             groups = session.scalars(select(m.CourseGroup).where(m.CourseGroup.owner_id == owner_id).order_by(m.CourseGroup.display_name)).all()
+            sources_by_group = {}
+            rows = session.execute(
+                select(m.CourseSource, m.CourseSelection, m.PlatformConnection.platform)
+                .join(m.CourseSelection, m.CourseSelection.source_id == m.CourseSource.id)
+                .join(m.PlatformConnection, m.PlatformConnection.id == m.CourseSource.connection_id)
+                .where(m.CourseSelection.owner_id == owner_id, m.CourseSource.owner_id == owner_id)
+                .order_by(m.PlatformConnection.platform)
+            )
+            for source, selection, platform in rows:
+                sources_by_group.setdefault(selection.group_id, []).append((source, selection, platform))
+
             result = []
             for group in groups:
-                sources = session.execute(
-                    select(m.CourseSource, m.CourseSelection, m.PlatformConnection)
-                    .join(m.CourseSelection, m.CourseSelection.source_id == m.CourseSource.id)
-                    .join(m.PlatformConnection, m.PlatformConnection.id == m.CourseSource.connection_id)
-                    .where(m.CourseSelection.group_id == group.id, m.CourseSource.owner_id == owner_id)
-                    .order_by(m.PlatformConnection.platform)
-                ).all()
+                sources = sources_by_group.get(group.id, [])
                 # Hide previously imported platform help links without deleting user data.
-                if sources and all(is_platform_tutorial(source.title, connection.platform) and not source.course_code
-                                   for source, _selection, connection in sources):
+                if sources and all(is_platform_tutorial(source.title, platform) and not source.course_code
+                                   for source, _selection, platform in sources):
                     continue
                 item = _dict(group, exclude=("owner_id",))
                 item["sources"] = [{
                     **_dict(source, exclude=("owner_id", "connection_id")),
-                    "platform": connection.platform,
+                    "platform": platform,
                     "selection_state": selection.selection_state,
                     "preference_version": selection.preference_version,
-                } for source, selection, connection in sources]
+                } for source, selection, platform in sources]
                 selected_source = next(
                     (source for source in item["sources"] if source["selection_state"] == "selected"),
                     None,
@@ -597,8 +600,20 @@ class Service:
     def list_grades(self, owner_id: str) -> list[dict]:
         """Every course with a chosen source, its published grades and a weighted summary."""
         items_by_course = {}  # 課程編號 -> 這門課的所有課務和成績
-        for item in self.list_items(owner_id, {"limit": 0, "include_grades": True}):
-            items_by_course.setdefault(item["course_id"], []).append(item)
+        # Grade summaries only need these fields, not assignment bodies or preferences.
+        item = m.LearningItem
+        selection = m.CourseSelection
+        with self.db.session() as session:
+            rows = session.execute(
+                select(selection.group_id, item.id, item.title, item.kind, item.grade_text,
+                       item.grade_weight, item.remote_item_id, item.due_at, item.due_date)
+                .join(selection, selection.source_id == item.source_course_id)
+                .where(item.owner_id == owner_id, item.archived_at.is_(None),
+                       selection.owner_id == owner_id, selection.selection_state == "selected")
+                .order_by(item.due_at.desc().nullslast(), item.due_date.desc().nullslast(), item.title)
+            ).mappings()
+            for row in rows:
+                items_by_course.setdefault(row["group_id"], []).append(dict(row))
 
         scans = {}  # 課程來源編號 -> 成績頁最近一次的讀取結果
         with self.db.session() as session:
@@ -769,7 +784,11 @@ class Service:
                 session.execute(update(m.SyncJob).where(m.SyncJob.connection_id == connection.id, m.SyncJob.state.in_(("queued", "running", "waiting_user"))).values(state="cancelled", finished_at=self.clock(), error_code="stale_generation", lease_owner=None, lease_until=None))
                 if connection.auth_state == "connected":
                     session.add(m.SyncJob(owner_id=owner_id, connection_id=connection.id, generation=connection.generation, preferences_version=connection.preferences_version, scheduled_at=self.clock()))
-            return {"group_id": group_id, "source_id": source_id, "selection_state": selection_state, "preference_version": selection.preference_version}
+            return {
+                "group_id": group_id, "source_id": source_id, "selection_state": selection_state,
+                "preference_version": selection.preference_version,
+                "source_versions": {row.source_id: row.preference_version for row, _, _ in group_rows},
+            }
 
     def list_items(self, owner_id: str, filters: dict | None = None, **kwargs) -> list[dict]:
         filters = {**(filters or {}), **kwargs}

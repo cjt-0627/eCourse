@@ -594,7 +594,8 @@ def test_grades_page_shows_every_course(web):  # noqa: F811
     assert "還沒公布的成績，平均要 {needed} 分" in weighted  # grades.js fills in the numbers
     assert 'min="25" max="100" step="1" value="80"' in weighted
     assert 'style="' not in page  # inline styles are blocked by the content security policy
-    assert '<script src="/static/grades.js" defer>' in page and client.get("/static/grades.js").status_code == 200
+    script = re.search(r'<script src="(/static/[0-9a-f]+/grades.js)" defer>', page)
+    assert script and client.get(script.group(1)).status_code == 200
 
 
 def test_grade_detail_returns_to_the_grades_page(web):  # noqa: F811
