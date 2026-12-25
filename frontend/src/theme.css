@@ -27,7 +27,10 @@
   --error: var(--ui-error);
   accent-color: var(--ui-primary);
 }
-:root:not(.dark) { --ui-primary: var(--ui-color-primary-700); --ui-error: var(--ui-color-error-700) }
+/* Preview each candidate using the same shade as the active theme. */
+:root:not(.dark), :root:not(.dark) [data-swatch]:not([data-neutral]) { --ui-primary: var(--ui-color-primary-700) }
+:root.dark, :root.dark [data-swatch]:not([data-neutral]) { --ui-primary: var(--ui-color-primary-400) }
+:root:not(.dark) { --ui-error: var(--ui-color-error-700) }
 :root.dark { --canvas: var(--ui-color-neutral-950) }
 body { color: var(--ui-text); font-size: .94rem; line-height: 1.6 }
 h1,h2,h3,legend,.row strong { color: var(--ink) }

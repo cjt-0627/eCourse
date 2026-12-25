@@ -17,7 +17,9 @@ export default function themeAssets() {
         for (const name of names) {
           const shades = Object.entries(colors[name]).map(([step, color]) => `--ui-color-${role}-${step}:${color}`)
           rules.push(`:root[data-${role}="${name}"]{${shades.join(';')}}`)
-          rules.push(`[data-swatch="${name}"]{--swatch:${colors[name][role === 'primary' ? 500 : 600]}}`)
+          if (role === 'primary') {
+            rules.push(`[data-swatch="${name}"]{--ui-color-primary-700:${colors[name][700]};--ui-color-primary-400:${colors[name][400]}}`)
+          }
         }
       }
       for (const [id, family] of Object.entries(fonts)) {

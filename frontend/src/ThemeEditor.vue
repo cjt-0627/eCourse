@@ -101,13 +101,19 @@ legend { margin-bottom: .45rem }
 legend span { float: right; text-transform: capitalize; font-weight: 450 }
 .swatches { display: grid; grid-template-columns: repeat(9,minmax(0,1fr)); gap: .28rem; max-width: 24rem }
 .swatches button {
-  display: grid; place-items: center; background: var(--swatch); color: white; aspect-ratio: 1;
+  display: grid; place-items: center; background: var(--ui-primary); color: white; aspect-ratio: 1;
   padding: 0; border: 3px solid var(--paper); border-radius: 50%; width: 100%;
 }
-.swatches button[aria-pressed=true],.swatches button:hover { outline: 2px solid var(--swatch); outline-offset: -1px }
+.swatches button:hover { filter: none }
+.swatches button[aria-pressed=true],.swatches button:hover { outline: 2px solid var(--ui-primary); outline-offset: -1px }
 .swatches svg { filter: drop-shadow(0 1px 2px #0009) }
 .segments { display: flex; padding: .2rem; gap: .15rem; background: var(--canvas); border: 1px solid var(--line); border-radius: calc(var(--ui-radius) + 3px) }
 .segments button { flex: 1; justify-content: center; padding-inline: .2rem }
+/* Only the drawer inherits the solid button background. Hover uses a neutral surface. */
+dialog.theme-drawer .segments button[aria-pressed=false]:not(:hover) {
+  color: var(--on-accent);
+  color: contrast-color(var(--green));
+}
 footer { padding-top: .85rem; border-top: 1px solid var(--line) }
 .swatches.backgrounds { grid-template-columns: repeat(3,minmax(0,1fr)); gap: .45rem; max-width: 32rem }
 .backgrounds button {

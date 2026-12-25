@@ -12,6 +12,7 @@ import uuid
 import zipfile
 
 from bs4 import BeautifulSoup
+from playwright.async_api import Error as BrowserError
 from sqlalchemy import select
 
 from .adapters.eeclass_http import (
@@ -261,47 +262,54 @@ def extract_eeclass_file_urls(html: str, base_url: str) -> list[str]:
             seen.add(target)
             found.append(target)
 
-    # 1. Explicit download links or known eeclass attachment/download paths
-    for anchor in soup.find_all("a", href=True):
-        href = str(anchor.get("href") or "")
-        if not href or href.startswith(("#", "javascript:")):
+    # Both ordinary links and rendered download controls can point to PDF viewers.
+    for node in soup.select("a[href], [data-download-url], button[data-url], iframe[src], embed[src], object[data], [data-pdf-url], iframe[data-src]"):
+        raw = (node.get("data-download-url") or node.get("data-pdf-url") or node.get("data-src")
+               or node.get("data-url") or node.get("href") or node.get("src") or node.get("data"))
+        if not raw or str(raw).startswith(("#", "javascript:")):
             continue
-        target = urljoin(base_url, href)
+        target = urljoin(base_url, str(raw))
         parsed = urlparse(target)
         if parsed.scheme != "https" or parsed.hostname != EECLASS_HOST:
             continue
-        path_lower = parsed.path.lower()
-        ext = Path(path_lower).suffix
-        has_download_attr = anchor.has_attr("download")
-        is_attach_route = any(
-            marker in path_lower
-            for marker in ("/sys/read_attach.php", "/media/download", "/download/", "/attach/", "/sysdata/")
-        )
-        if has_download_attr or is_attach_route or ext in _DOWNLOADABLE_EXTENSIONS:
+        path = parsed.path.lower()
+        params = parse_qs(parsed.query)
+        if params.get("file") and (node.name in {"iframe", "embed", "object"} or "viewer" in path):
+            add(urljoin(target, params["file"][0]))
+            continue
+        label = " ".join((node.get_text(" ", strip=True), str(node.get("title", "")), str(node.get("aria-label", ""))))
+        explicit = (node.has_attr("download") or node.has_attr("data-download-url") or node.has_attr("data-pdf-url")
+                    or node.get("type") == "application/pdf" or re.search(r"下載|下载|\bdownload\b", label, re.I))
+        attachment = any(marker in path for marker in ("/sys/read_attach.php", "/media/download", "/download/", "/attach/", "/sysdata/"))
+        if explicit or attachment or Path(path).suffix in _DOWNLOADABLE_EXTENSIONS:
             add(target)
 
-    # 2. Embedded PDF / document viewers (including pdf.js ?file=...)
-    for tag, attr in (("iframe", "src"), ("embed", "src"), ("object", "data")):
-        for node in soup.find_all(tag):
-            raw = node.get(attr)
-            if not raw:
-                continue
-            target = urljoin(base_url, str(raw))
-            parsed = urlparse(target)
-            if parsed.scheme != "https" or parsed.hostname != EECLASS_HOST:
-                continue
-            qs = parse_qs(parsed.query)
-            if "file" in qs and qs["file"]:
-                add(qs["file"][0])
-                continue
-            path_lower = parsed.path.lower()
-            ext = Path(path_lower).suffix
-            if ext in _DOWNLOADABLE_EXTENSIONS or any(
-                marker in path_lower for marker in ("/sys/read_attach.php", "/media/download", "/sysdata/")
-            ):
-                add(target)
-
     return found
+
+
+async def rendered_eeclass_links(context, url: str) -> list[str]:
+    """Read links added by the document viewer after the initial HTML response."""
+    page = await context.new_page()
+
+    async def school_only(route):
+        request = route.request
+        parsed = urlparse(request.url)
+        if (parsed.scheme == "https" and parsed.netloc == EECLASS_HOST
+                and request.resource_type not in {"image", "media", "font"}):
+            await route.fallback()
+        else:
+            await route.abort()
+
+    await page.route("**/*", school_only)
+    await page.goto(url, wait_until="domcontentloaded", timeout=15000)
+    for _ in range(12):
+        if urlparse(page.url).netloc != EECLASS_HOST or "/service/oauth" in page.url:
+            raise EeclassSessionExpired
+        links = extract_eeclass_file_urls(await page.content(), page.url)
+        if links:
+            return links
+        await asyncio.sleep(.25)
+    return []
 
 
 class MaterialDownloadManager:
@@ -313,10 +321,12 @@ class MaterialDownloadManager:
         *,
         elearn_http_factory: Callable[[dict[str, Any]], Any] | None = None,
         eeclass_http_factory: Callable[[dict[str, Any]], Any] | None = None,
+        chromium_sandbox: bool = True,
     ):
         self.db = db
         self.secret_dir = Path(secret_dir)
         self.download_dir = Path(download_dir)
+        self.chromium_sandbox = chromium_sandbox
         self._elearn_http_factory = elearn_http_factory or (lambda state: ElearnHttp(state, timeout=45.0))
         self._eeclass_http_factory = eeclass_http_factory or (lambda state: EeclassHttp(state, timeout=45.0))
         self._jobs: dict[str, DownloadJob] = {}
@@ -420,7 +430,7 @@ class MaterialDownloadManager:
         parsed = urlparse(material.source_url)
         if parsed.scheme != "https" or parsed.hostname != ELEARN_HOST:
             raise ValueError("非 eLearn 檔案連結")
-        if "/mod/url/" in parsed.path or "/mod/page/" in parsed.path:
+        if "/mod/url/" in parsed.path:
             raise ValueError("非檔案型教材（網頁或外部連結）")
 
         target_url = _with_query_param(material.source_url, "redirect", "1") if "/mod/resource/" in parsed.path else material.source_url
@@ -429,6 +439,11 @@ class MaterialDownloadManager:
             return [DownloadedFile(resolve_filename(material.title, disposition, final_url, content_type), content, content_type)]
 
         html = content.decode("utf-8", errors="replace")
+        if "/mod/page/" in parsed.path:
+            # Only include attachments in the page body, not navigation or profile links.
+            page = BeautifulSoup(html, "html.parser")
+            body = page.select_one(".generalbox .no-overflow, #region-main .generalbox, [role=main], main")
+            html = str(body) if body else html
         file_urls = extract_elearn_file_urls(html, final_url)
         if not file_urls:
             raise ValueError("找不到可直接下載的檔案")
@@ -442,7 +457,7 @@ class MaterialDownloadManager:
             raise ValueError("找不到可直接下載的檔案")
         return files
 
-    async def _download_eeclass_material(self, http: Any, material: SelectedMaterial) -> list[DownloadedFile]:
+    async def _download_eeclass_material(self, http: Any, material: SelectedMaterial, render=None) -> list[DownloadedFile]:
         parsed = urlparse(material.source_url)
         if parsed.scheme != "https" or parsed.hostname != EECLASS_HOST:
             raise ValueError("非 eeclass 檔案連結")
@@ -453,8 +468,10 @@ class MaterialDownloadManager:
 
         html = content.decode("utf-8", errors="replace")
         file_urls = extract_eeclass_file_urls(html, final_url)
+        if not file_urls and render and parsed.path.startswith("/media/doc/"):
+            file_urls = await render(material)
         if not file_urls:
-            raise ValueError("此教材可能為串流影片、外部連結或未開放直接下載")
+            raise ValueError("eeclass 頁面沒有可辨識的檔案連結，請開啟原教材查看下載選項")
 
         files: list[DownloadedFile] = []
         for file_url in file_urls[:20]:
@@ -466,7 +483,26 @@ class MaterialDownloadManager:
         return files
 
     async def _run_job(self, job: DownloadJob, materials: list[SelectedMaterial]) -> None:
+        from .worker import LazyBrowser
+
         clients: dict[tuple[str, str], Any] = {}
+        browser = LazyBrowser(chromium_sandbox=self.chromium_sandbox)
+        render_slots = asyncio.Semaphore(2)
+
+        async def render(material):
+            async with render_slots:
+                state = self._load_session_state(material.connection_id, "eeclass", job.owner_id)
+                if not state:
+                    raise EeclassSessionExpired
+                try:
+                    context = await browser.new_context(storage_state=state, service_workers="block", accept_downloads=False)
+                    try:
+                        return await rendered_eeclass_links(context, material.source_url)
+                    finally:
+                        await context.close()
+                except BrowserError as exc:
+                    raise EeclassNeedsBrowser from exc
+
         try:
             # Initialize one HTTP client per (platform, connection_id)
             for material in materials:
@@ -499,7 +535,7 @@ class MaterialDownloadManager:
                         if material.platform == "elearn":
                             files = await self._download_elearn_material(client, material)
                         elif material.platform == "eeclass":
-                            files = await self._download_eeclass_material(client, material)
+                            files = await self._download_eeclass_material(client, material, render)
                         else:
                             return material, None, "不支援的平台", False
                         return material, files, None, False
@@ -584,6 +620,7 @@ class MaterialDownloadManager:
             job.error_message = "打包教材時發生錯誤，請稍後再試。"
         finally:
             job.finished_at = time.monotonic()
+            await browser.close()
             for client in clients.values():
                 if client is not None and hasattr(client, "aclose"):
                     try:

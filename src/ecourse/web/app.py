@@ -311,7 +311,7 @@ def create_app(settings=None) -> FastAPI:
     app.state.course_catalog = CourseCatalog(Path(settings.data_dir) / "nthu_course_catalog.json")
     app.state.login_limiter = SlidingLimiter(8, 300)
     app.state.browser_handoffs = {}
-    app.state.downloads = MaterialDownloadManager(db, settings.secret_dir, Path(settings.runtime_dir) / "downloads")
+    app.state.downloads = MaterialDownloadManager(db, settings.secret_dir, Path(settings.runtime_dir) / "downloads", chromium_sandbox=settings.chromium_sandbox)
     templates = Environment(loader=FileSystemLoader(ROOT / "templates"), autoescape=select_autoescape(["html", "xml"]))
     templates.filters["taipei"] = _taipei
     templates.filters["exp_progress"] = _exp_progress
