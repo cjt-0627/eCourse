@@ -28,7 +28,7 @@ dependencies = [
 ecourse = "ecourse.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "webauthn==3.1.0"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ecourse"]

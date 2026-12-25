@@ -15,9 +15,11 @@ def test_theme_persistence_and_same_tab_navigation():
     templates.filters.update(taipei=str, exp_progress=lambda percent, done: 0)
     paths = {"/": "dashboard", "/todos": "todos", "/courses": "courses", "/grades": "grades",
              "/settings/connections": "connections", "/settings/appearance": "appearance",
-             "/status": "status", "/courses/demo/materials": "course_detail"}
+             "/items/demo": "detail", "/status": "status", "/courses/demo/materials": "course_detail"}
 
+    todos = [{"id": str(i), "title": f"Homework {i}", "submission_state": "unsubmitted"} for i in range(3)]
     downloads = []
+    pdf_requests = []
     materials = [{"id": str(i), "title": f"Notes {i}", "external_url": f"https://eeclass.nthu.edu.tw/media/doc/{i}"} for i in range(5)]
     other = {"id": "other", "display_name": "Physics", "selection_required": False, "display_platform": "eeclass", "sources": []}
     writes = []
@@ -33,14 +35,21 @@ def test_theme_persistence_and_same_tab_navigation():
             writes.append(route.request.post_data_json)
             pending.append(route)
             return
+        if path.endswith("/preview"):
+            if path.endswith("/1/preview"):
+                pdf_requests.append(path)
+                return route.fulfill(content_type="application/pdf", body=pdf)
+            import base64
+            return route.fulfill(content_type="image/gif", body=base64.b64decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="))
         if path.endswith("/materials/download"):
             downloads.append(route.request.post_data_json)
             return route.fulfill(json={"data": {"status": "succeeded", "download_url": "data:application/zip;base64,UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==", "filename": "demo.zip", "downloaded_count": 4}})
         if path not in paths:
             return route.fulfill(json={"data": {}})
         name = paths[path]
+        detail = {"title": "Homework", "course_name": "Calculus", "platform": "elearn", "can_submit": True, "external_url": "https://elearn.nthu.edu.tw/mod/assign/view.php?id=42"} if name == "detail" else {}
         html = templates.get_template(name + ".html").render(
-            user={"id": 1, "login_name": "Student"}, data={"id": "demo", "courses": [course, other], "materials": materials, "waiting": [course]}, locale="zh-Hant",
+            user={"id": 1, "login_name": "Student"}, data={**detail, "id": "demo", "items": todos if path == "/todos" else [], "courses": [course, other], "materials": materials, "waiting": [course]}, locale="zh-Hant",
             partial=route.request.headers.get('x-ecourse-view') == 'main', title=name, active=name, first_run={"tutorial_completed": True, "done": True},
             course_name=lambda title, *args: title, t=lambda label: label,
         )
@@ -49,13 +58,17 @@ def test_theme_persistence_and_same_tab_navigation():
     with sync_playwright() as driver:
         if not Path(driver.chromium.executable_path).exists():
             pytest.skip("Install Playwright Chromium for browser tests")
-        browser = driver.chromium.launch()
-        page = browser.new_page(accept_downloads=True)
+        browser = driver.chromium.launch(channel='chromium')
+        page = browser.new_page(accept_downloads=True, color_scheme="dark")
+        page.set_content('<p style="break-after:page">one</p><p>two</p>')
+        pdf = page.pdf()
+
         page.set_default_timeout(4000)
         page.route("**/*", serve)
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto("http://localhost/")
+        assert page.locator('html[data-primary="cyan"][data-mode="light"][data-theme="light"]').count()
         page.locator('#navigation [aria-haspopup="dialog"]').click()
         brand = page.locator('#navigation[data-v-app] .brand')
         assert brand.inner_text() == "Course"
@@ -71,6 +84,19 @@ def test_theme_persistence_and_same_tab_navigation():
                 return getComputedStyle(button).color === expected
             }""", arg=expected)
             assert zero.get_attribute("aria-pressed") == "false"
+            close = drawer.locator(".theme-close")
+            page.wait_for_function("""expected => {
+                const icon = document.querySelector('.theme-close [data-slot="leadingIcon"]')
+                return icon && getComputedStyle(icon).color === expected
+            }""", arg=expected)
+            if mode == "dark":
+                for selector in ("[data-reset-theme]", "legend", ".sample span", "[data-option=mode-dark]", "[data-swatch=slate]"):
+                    assert drawer.locator(selector).first.evaluate("el => getComputedStyle(el).color") == "rgb(255, 255, 255)", selector
+            close.hover()
+            page.wait_for_function("""expected => {
+                const icon = document.querySelector('.theme-close [data-slot="leadingIcon"]')
+                return getComputedStyle(icon).color !== expected
+            }""", arg=expected)
             zero.hover()
             page.wait_for_function("""expected => {
                 const button = document.querySelector('.theme-drawer [data-option=radius-none]')
@@ -89,13 +115,18 @@ def test_theme_persistence_and_same_tab_navigation():
                     chip.click()
                     await new Promise(requestAnimationFrame)
                     await Promise.all(active.getAnimations().map(animation => animation.finished))
-                    pairs.push([chip.dataset.swatch, preview, getComputedStyle(active).color])
+                    const activeStyle = getComputedStyle(active)
+                    const marker = document.documentElement.classList.contains('dark')
+                        ? activeStyle.boxShadow : activeStyle.color
+                    pairs.push([chip.dataset.swatch, preview, marker, activeStyle.color])
                 }
                 return pairs
             }""")
             assert len(pairs) == 17
-            for name, preview, applied in pairs:
-                assert preview == applied, (mode, name, preview, applied)
+            for name, preview, marker, label in pairs:
+                assert preview in marker, (mode, name, preview, marker)
+                if mode == "dark":
+                    assert label == "rgb(255, 255, 255)"
             drawer.locator('[data-swatch="violet"]').click()
             backgrounds = {}
             for name in ["slate", "stone", "zinc", "neutral", "olive", "taupe", "mist", "mauve", "gray"]:
@@ -129,6 +160,12 @@ def test_theme_persistence_and_same_tab_navigation():
             assert len(page.context.pages) == 1
             assert page.evaluate("window.originalSidebar === document.querySelector('#navigation')")
             if path == "/todos":
+                for query in ("", "Homework 2"):
+                    page.locator("#todo-search").fill(query)
+                    assert page.locator("#todo-list .first-visible").evaluate("""row => {
+                        const top = row.closest('#todo-list').getBoundingClientRect().top
+                        return row.getBoundingClientRect().top - top <= 2
+                    }""")
                 page.locator("[data-dialog]").click()
                 assert page.locator("#event-dialog").is_visible()
                 page.keyboard.press("Escape")
@@ -163,6 +200,8 @@ def test_theme_persistence_and_same_tab_navigation():
                 assert page.locator('[data-course-id="demo"] a').is_visible()
                 overview = page.locator('[data-course-grid][data-overview]')
                 assert overview.count() == 1
+                card = overview.locator(".course-tile").first.bounding_box()
+                assert card["width"] >= 320 and card["height"] >= 130
                 overview.locator('[data-course-id="demo"] .course-grip').drag_to(overview.locator('[data-course-id="other"]'))
                 assert overview.locator('[data-course-id]').first.get_attribute('data-course-id') == "demo"
                 edit.click()
@@ -197,6 +236,39 @@ def test_theme_persistence_and_same_tab_navigation():
         assert page.evaluate("window.originalSidebar === document.querySelector('#navigation')")
         page.goto("http://localhost/courses/demo/materials")
         assert page.locator('.course-tabs a[target="_blank"]').count() == 0
+        page.locator('[data-material-action="preview"]').first.click()
+        page.wait_for_selector('#material-preview[open] img')
+        page.keyboard.press("ArrowRight")
+        assert page.locator('#preview-title').inner_text() == "Notes 1"
+        frame = page.locator(".preview-stage iframe")
+        frame.wait_for()
+        first_url = frame.get_attribute("src")
+        assert first_url.startswith("blob:http://localhost/")
+        page.locator("[data-preview-close]").click()
+        page.locator('[data-material-action="preview"]').nth(1).click()
+        assert frame.get_attribute("src") == first_url
+        page.locator("[data-preview-alternate]").click()
+        viewer = page.locator(".pdf-viewer")
+        viewer.locator('canvas[aria-label="1 / 2"]').wait_for()
+        assert viewer.evaluate("el => el.scrollHeight > el.clientHeight")
+        viewer.evaluate("el => el.scrollTop = el.scrollHeight")
+        viewer.locator('canvas[aria-label="2 / 2"]').wait_for()
+        assert viewer.evaluate("el => el.scrollTop > 0")
+        assert len(pdf_requests) == 1
+        page.locator("[data-preview-close]").click()
+        page.locator('[data-material-action="preview"]').nth(1).click()
+        viewer.locator("canvas").first.wait_for()
+        assert len(pdf_requests) == 1
+        page.locator("[data-preview-close]").click()
+        page.locator('[data-material-action="preview"]').first.click()
+        page.wait_for_selector('#material-preview[open] img')
+        page.locator("[data-preview-next]").click()
+        viewer.locator("canvas").first.wait_for()
+        assert len(pdf_requests) == 1
+        page.locator("[data-preview-alternate]").click()
+        frame.wait_for()
+        assert len(pdf_requests) == 1
+        page.locator("[data-preview-close]").click()
         page.locator('[data-material-action="enter-select"]').click()
         rows = page.locator('.resource-row')
         assert rows.nth(0).locator(".resource-open-btn").is_hidden()
@@ -216,6 +288,34 @@ def test_theme_persistence_and_same_tab_navigation():
         page.locator('#navigation [aria-haspopup="dialog"]').click()
         assert drawer.evaluate("el => el.scrollWidth <= el.clientWidth")
         drawer.locator('[data-reset-theme]').click()
-        assert page.locator('html[data-primary="emerald"][data-neutral="slate"][data-font="system"]').count()
+        assert page.locator('html[data-primary="cyan"][data-mode="light"][data-theme="light"][data-neutral="slate"][data-font="system"]').count()
+        page.goto("http://localhost/items/demo")
+        school_url = "https://elearn.nthu.edu.tw/mod/assign/view.php?id=42"
+        page.context.route(school_url, lambda route: route.fulfill(content_type="text/html", body="School login"))
+        with page.context.expect_page() as school:
+            page.locator('main a[target="_blank"]').click()
+        school.value.wait_for_url(school_url)
+        assert school.value.evaluate("window.opener === null && document.referrer === ''")
+        school.value.close()
+        assert page.url == "http://localhost/items/demo"
+        button = page.locator("#assignment-upload button")
+        assert button.is_disabled()
+        answer = page.locator("#assignment-text")
+        answer.fill("   ")
+        assert button.is_disabled()
+        answer.fill("我的答案")
+        assert button.is_enabled()
+        page.locator("#assignment-file").set_input_files({"name": "hw.pdf", "mimeType": "application/pdf", "buffer": b"sample"})
+        assert button.is_enabled()
+        prompts = []
+        page.once("dialog", lambda dialog: (prompts.append(dialog.message), dialog.dismiss()))
+        button.click()
+        assert "我的答案" in prompts[0] and "hw.pdf" in prompts[0] and "Homework" in prompts[0]
+        page.add_init_script("Object.defineProperty(navigator,'pdfViewerEnabled',{value:false})")
+        page.goto("http://localhost/courses/demo/materials")
+        page.locator('[data-material-action="preview"]').nth(1).click()
+        viewer.locator("canvas").first.wait_for()
+        assert frame.count() == 0
+        assert len(pdf_requests) == 2
         assert not errors
         browser.close()

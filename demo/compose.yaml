@@ -1,0 +1,90 @@
+name: ecourse-demo
+x-env: &env
+  ECOURSE_DEMO: "1"
+  ECOURSE_ENV: production
+  ECOURSE_BASE_URL: https://${DEMO_DOMAIN:?Set DEMO_DOMAIN}
+  ECOURSE_ALLOWED_HOSTS: ${DEMO_DOMAIN}
+  ECOURSE_DATABASE_URL: postgresql+psycopg://demo:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/demo
+  ECOURSE_DATA_DIR: /var/lib/ecourse/data
+  ECOURSE_SECRET_DIR: /var/lib/ecourse/secrets
+  ECOURSE_RUNTIME_DIR: /run/ecourse
+  ECOURSE_CHROMIUM_SANDBOX: "false"
+x-app: &app
+  image: ecourse-local:demo
+  pull_policy: never
+  init: true
+  environment: *env
+  volumes:
+    - keys:/var/lib/ecourse/secrets
+    - runtime:/run/ecourse
+  entrypoint: ["/bin/sh","-ec",'umask 077; mkdir -p /var/lib/ecourse/data; chmod 700 /var/lib/ecourse/data /var/lib/ecourse/secrets /run/ecourse; exec "$$@"',"--"]
+  depends_on:
+    bootstrap:
+      condition: service_completed_successfully
+  restart: unless-stopped
+  shm_size: 1gb
+
+services:
+  db:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: demo
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "demo", "-d", "demo"]
+      interval: 3s
+      retries: 20
+  bootstrap:
+    <<: *app
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *env
+      ECOURSE_ENV: local
+    command: ["ecourse","init"]
+  web:
+    <<: *app
+    build:
+      context: ..
+      dockerfile: demo/Dockerfile
+    environment:
+      <<: *env
+      DEMO_ADMIN_ORIGIN: https://${TAILNET_HOST:?Set TAILNET_HOST}:9443
+    command: ["python","-m","ecourse.web.demo"]
+    volumes:
+      - keys:/var/lib/ecourse/secrets
+      - runtime:/run/ecourse
+      - ./admin-socket:/admin-socket
+      - admin-data:/admin-data
+    ports: ["127.0.0.1:8876:8765"]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8765/health/ready', headers={'Host':'${DEMO_DOMAIN}'}),timeout=3)"]
+      interval: 10s
+      retries: 10
+  worker:
+    <<: *app
+    command: ["ecourse","worker","--manual-sync-only","--no-retry"]
+  https:
+    image: caddy:2-alpine
+    profiles: [public]
+    restart: unless-stopped
+    environment:
+      DEMO_DOMAIN: ${DEMO_DOMAIN}
+    ports: ["${PUBLIC_BIND_IP:-127.0.0.1}:80:80", "${PUBLIC_BIND_IP:-127.0.0.1}:443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certs:/data
+    depends_on:
+      web:
+        condition: service_healthy
+volumes:
+  keys:
+  runtime:
+  pg:
+  certs:
+  admin-data:

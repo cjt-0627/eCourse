@@ -19,3 +19,5 @@ __pycache__
 frontend/node_modules
 frontend/.nuxt-ui
 src/ecourse/web/static/ui
+demo/admin-socket
+demo/.env

@@ -13,15 +13,13 @@ PLATFORM_HOST = {
     "eeclass": "eeclass.nthu.edu.tw",
 }
 
-BRAVE_EXTENSION_ID = "amecmikkjicakbcboajnfmbhekmkpahk"
-
 
 def is_platform_tutorial(title: str, platform: str) -> bool:
     return platform == "elearn" and "".join(title.split()) == "操作教學影片"
 
 
 def managed_platform_url(platform: str, target_url: str | None = None) -> str:
-    """Return a strict official-platform HTTPS URL suitable for session handoff."""
+    """Return a strict official-platform HTTPS URL for the specified platform."""
     if platform not in PLATFORM_HOME:
         raise ValueError("不支援的平台。")
     value = target_url or PLATFORM_HOME[platform]

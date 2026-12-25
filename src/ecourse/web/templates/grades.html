@@ -106,6 +106,6 @@
 </section>
 {% endif %}
 {% if graded or waiting %}
-<p class="fine">{% if data.get('assumed_maximum') %}{{ t('沒有寫滿分的成績，計算時當成滿分 100。') }} {% endif %}{% if data.get('has_summary') %}{{ t('目標試算假設整學期的比重加起來是 100%，沒有計入加分或調分。') }} {% endif %}{{ t('這裡的計算只供參考，學期成績以學校公布的為準。停用的課程不會列出。') }}</p>
+<p class="fine">{% if data.get('has_summary') %}{{ t('目標試算假設整學期的比重加起來是 100%，沒有計入加分或調分。') }} {% endif %}{{ t('這裡的計算只供參考，學期成績以學校公布的為準。停用的課程不會列出。') }}</p>
 {% endif %}
 {% endblock %}

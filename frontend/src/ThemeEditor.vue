@@ -37,7 +37,7 @@ function update(changes) {
   <section class="customizer">
     <header>
       <h2><UIcon name="i-lucide-palette" />{{ text('自訂主題','Customize theme') }}</h2>
-      <UButton v-if="!inline" icon="i-lucide-x" color="neutral" variant="ghost"
+      <UButton v-if="!inline" class="theme-close" icon="i-lucide-x" color="neutral" variant="ghost"
         :aria-label="text('關閉','Close')" @click="$emit('close')" />
     </header>
     <div class="sample" aria-hidden="true">
@@ -77,7 +77,7 @@ function update(changes) {
     <footer>
       <small role="status">{{ status || text('即時預覽・自動儲存','Live preview · Autosave') }}</small>
       <UButton icon="i-lucide-rotate-ccw" color="neutral" variant="outline" data-reset-theme
-        @click="update({...theme.defaults,mode:'system'})">{{ text('重設','Reset') }}</UButton>
+        @click="update({...theme.defaults,mode:theme.defaultMode})">{{ text('重設','Reset') }}</UButton>
     </footer>
   </section>
 </template>
@@ -101,7 +101,7 @@ legend { margin-bottom: .45rem }
 legend span { float: right; text-transform: capitalize; font-weight: 450 }
 .swatches { display: grid; grid-template-columns: repeat(9,minmax(0,1fr)); gap: .28rem; max-width: 24rem }
 .swatches button {
-  display: grid; place-items: center; background: var(--ui-primary); color: white; aspect-ratio: 1;
+  display: grid; place-items: center; background: var(--ui-primary); color: var(--on-accent); aspect-ratio: 1;
   padding: 0; border: 3px solid var(--paper); border-radius: 50%; width: 100%;
 }
 .swatches button:hover { filter: none }
@@ -110,9 +110,9 @@ legend span { float: right; text-transform: capitalize; font-weight: 450 }
 .segments { display: flex; padding: .2rem; gap: .15rem; background: var(--canvas); border: 1px solid var(--line); border-radius: calc(var(--ui-radius) + 3px) }
 .segments button { flex: 1; justify-content: center; padding-inline: .2rem }
 /* Only the drawer inherits the solid button background. Hover uses a neutral surface. */
+.theme-close:not(:hover),
 dialog.theme-drawer .segments button[aria-pressed=false]:not(:hover) {
   color: var(--on-accent);
-  color: contrast-color(var(--green));
 }
 footer { padding-top: .85rem; border-top: 1px solid var(--line) }
 .swatches.backgrounds { grid-template-columns: repeat(3,minmax(0,1fr)); gap: .45rem; max-width: 32rem }

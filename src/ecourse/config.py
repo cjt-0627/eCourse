@@ -15,6 +15,7 @@ class Settings:
     runtime_dir: Path = Path("/tmp")
     chromium_sandbox: bool = True
     allow_insecure_http: bool = False
+    demo: bool = False
 
     def __post_init__(self):
         url = urlsplit(self.base_url)
@@ -52,6 +53,7 @@ class Settings:
             data, secrets,
             base_url=os.environ.get("ECOURSE_BASE_URL", "http://localhost:8765"),
             allowed_hosts=tuple(host.strip() for host in os.environ.get("ECOURSE_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")),
+            demo=os.environ.get("ECOURSE_DEMO") == "1",
             environment=os.environ.get("ECOURSE_ENV", "local"),
             database_url=os.environ.get("ECOURSE_DATABASE_URL"),
             runtime_dir=Path(os.environ.get("ECOURSE_RUNTIME_DIR", "/tmp")).expanduser().resolve(),

@@ -10,7 +10,7 @@ export default defineConfig({
     themeAssets(),
     ui({
       router: false, colorMode: false, dts: false,
-      ui: { colors: { primary: 'emerald', neutral: 'slate' } },
+      ui: { colors: { primary: 'cyan', neutral: 'slate' } },
       icon: { mode: 'svg', clientBundle: { scan: true } }
     })
   ],
