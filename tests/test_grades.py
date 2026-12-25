@@ -16,7 +16,7 @@ from ecourse.adapters.base import CourseItem, FetchResult
 from ecourse.adapters.eeclass import EeclassAdapter, _assignment_detail
 from ecourse.adapters.elearn import ElearnAdapter, _grade_text
 from ecourse.db.models import CourseGroup, CourseSelection, CourseSource, GradeEdit, ItemPreference, LearningItem, Owner, PlatformConnection, SyncJob, SyncScope
-from ecourse.grades import GRADE_SCOPE, build_rows, clean_grade, format_number, item_key, parse_score, same_grade, split_weight, summarize
+from ecourse.grades import GRADE_SCOPE, build_rows, clean_grade, format_number, item_key, parse_score, repeated_coursework, same_grade, split_weight, summarize
 from ecourse.parsing.html import parse_eeclass_activity_page
 from ecourse.services import Service
 from ecourse.worker import Worker
@@ -267,7 +267,7 @@ def test_homework_weight_is_used_and_unscored_homework_is_listed():
 
 def test_homework_weight_is_not_counted_twice():
     # The grade page often lists the same homework under another name.
-    items = [grade("作業一 (10%)", "90"), homework("Homework 1", 10.0, "90"), homework("Homework 2", 10.0)]
+    items = [grade("作業一 (10%)", "90"), homework("Homework 1", 10.0, "85"), homework("Homework 2", 10.0)]
     assert [(row["name"], row["weight_text"]) for row in build_rows(items)] == [("作業一", "10"), ("Homework 1", None)]
     assert summarize(build_rows(items))["published_weight"] == "10"
     # What the owner typed is never hidden by that rule.
@@ -277,6 +277,55 @@ def test_homework_weight_is_not_counted_twice():
     assert [row["weight_text"] for row in build_rows(items)] == ["0", "10", "10"]
     # Same name twice: the one with a score is listed.
     assert [row["grade_text"] for row in build_rows([homework("HW", 10.0, None, "2026-10-01"), homework("HW", 10.0, "70", "2026-11-01")])] == ["70"]
+
+
+def test_same_quiz_under_another_name_is_listed_once():
+    # eeclass lists a quiz on its quiz page and again on the score page, often in another language.
+    items = [
+        grade("第一次測驗 (20%)", "85", 1), grade("第二次測驗 (20%)", "70", 2), grade("平時成績", "85", 3),
+        homework("Quiz 1", 20.0, "85", kind="quiz"), homework("Quiz 2", 20.0, "70.00 / 100", kind="quiz"),
+    ]
+    assert repeated_coursework(items) == {"Quiz 1", "Quiz 2"}
+    rows = build_rows(items)
+    assert [(row["name"], row["weight_text"]) for row in rows] == [("第一次測驗", "20"), ("第二次測驗", "20"), ("平時成績", None)]
+    assert summarize(rows)["earned"] == "31"  # 17 + 14, each quiz once
+    # What the owner typed on the quiz page's entry stays visible.
+    assert [row["name"] for row in build_rows(items, {"1:quiz 1": edit(grade_text="95")})][-1] == "Quiz 1"
+
+
+@pytest.mark.parametrize(("page", "quiz"), [
+    (("第一次測驗 (20%)", "85"), ("Quiz 1", 20.0, "84")),  # another score
+    (("第一次測驗 (20%)", "85"), ("Quiz 1", 10.0, "85")),  # another weight
+    (("第一次測驗 (20%)", "85"), ("Quiz 1", None, "85")),  # no weight to compare
+    (("第一次測驗 (0%)", "85"), ("Quiz 1", 0.0, "85")),  # 0% says nothing about which quiz it is
+    (("第一次測驗", "85"), ("Quiz 1", 20.0, "85")),
+    (("第一次測驗 (20%)", "85"), ("Quiz 1", 20.0, None)),  # not scored yet
+])
+def test_quizzes_that_may_differ_are_never_merged(page, quiz):
+    assert repeated_coursework([grade(*page), homework(*quiz, kind="quiz")]) == set()
+
+
+def test_each_score_column_hides_at_most_one_quiz():
+    quizzes = [homework("Quiz 1", 10.0, "100", kind="quiz"), homework("Quiz 2", 10.0, "100", kind="quiz")]
+    assert len(repeated_coursework([grade("第一次測驗 (10%)", "100"), *quizzes])) == 1
+    # A column already matched by name cannot hide a second quiz.
+    assert repeated_coursework([grade("Quiz 1 (10%)", "100"), *quizzes]) == {"Quiz 1"}
+
+
+def test_school_total_is_listed_last_and_never_counted():
+    own = {"1:report": edit(20.0, "88", name="Report")}
+    items = [grade("總成績", "78", 1), grade("Midterm (30%)", "80", 2), grade("平時成績", "85", 3), homework("HW1", None, "90")]
+    rows = build_rows(items, own)
+    assert [(row["name"], row["is_total"]) for row in rows] == [
+        ("Midterm", False), ("平時成績", False), ("HW1", False), ("Report", False), ("總成績", True),
+    ]
+    assert summarize(rows)["published_weight"] == "50"
+    # Only a whole-column name without a weight is a total, and an edited one keeps showing what was typed.
+    for items, edits in (
+        ([grade("Total quiz score", "78")], {}), ([grade("總成績 (100%)", "78")], {}), ([homework("總成績", None, "78")], {}),
+        ([grade("總成績", "78")], {"1:總成績": edit(40.0)}), ([grade("總成績", "78")], {"1:總成績": edit(grade_text="80", seen="78")}),
+    ):
+        assert [row["is_total"] for row in build_rows(items, edits)] == [False]
 
 
 def test_own_grade_on_homework_the_school_has_not_scored():
@@ -607,6 +656,44 @@ def test_grade_detail_returns_to_the_grades_page(web):  # noqa: F811
     link = re.search(r'href="(/items/[^"]+\?back=/grades)"', client.get("/grades").text).group(1)
     detail = client.get(link).text
     assert 'href="/grades"' in detail and 'class="active" href="/grades"' in detail
+
+
+def test_same_quiz_is_listed_once_on_both_grade_pages(web):  # noqa: F811
+    client, _settings, db, owner = web
+    login(client)
+    group = seed_page(db, owner)["weighted"]  # its score page has "Midterm (20%)" with 80
+    with db.session() as session:
+        source_id = session.scalar(select(CourseSelection.source_id).where(CourseSelection.group_id == group))
+        for remote_id, title, text in (("1", "期中測驗", "80"), ("2", "課堂測驗", "61")):
+            session.add(LearningItem(
+                owner_id=owner.id, source_course_id=source_id, remote_item_id=remote_id, kind="quiz",
+                title=title, remote_status="graded", grade_text=text, grade_weight=20.0,
+            ))
+    for page in (section(client.get("/grades").text, "作業系統"), client.get(f"/courses/{group}/grades").text):
+        assert "Midterm" in page and "期中測驗" not in page  # the same quiz, already on the score page
+        assert "課堂測驗" in page and "Lab1" in page  # everything else stays
+    assert "期中測驗" in client.get(f"/courses/{group}/assignments").text  # still listed as a quiz
+
+
+def test_school_total_row_has_no_weight_note(web):  # noqa: F811
+    client, _settings, db, owner = web
+    headers = login(client)
+    group = seed_page(db, owner)["weighted"]
+    with db.session() as session:
+        source_id = session.scalar(select(CourseSelection.source_id).where(CourseSelection.group_id == group))
+        for position, title, text in ((0, "總成績", "25"), (3, "平時成績", "70")):
+            session.add(LearningItem(
+                owner_id=owner.id, source_course_id=source_id, remote_item_id=f"score:1:{position}:{title}",
+                kind="grade", title=title, remote_status="graded", grade_text=text,
+            ))
+    page = section(client.get("/grades").text, "作業系統")
+    details, dialog = page.split("<dialog", 1)
+    assert details.index("Midterm") < details.index("平時成績") < details.index("學校公布總成績")
+    assert re.search(r"平時成績</strong></a><small>沒有標示比重</small>", details)
+    assert re.search(r"學校公布總成績</strong></a></div>", details)  # no note under it
+    assert "平時成績" in dialog and "總成績" not in dialog  # it is a result, so there is nothing to fill in
+    client.put("/api/v1/settings/language", headers=headers, json={"locale": "en"})
+    assert "Total published by the school" in client.get("/grades").text
 
 
 def test_grades_page_is_private_to_its_owner_and_translated(web):  # noqa: F811

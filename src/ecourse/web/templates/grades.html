@@ -11,7 +11,7 @@
       <p class="muted">{{ name(course) }}</p>
       <div class="grade-edit-list">
         <div class="grade-edit-row grade-edit-head" aria-hidden="true"><span></span><span>{{ t('成績') }}</span><span>{{ t('比重') }}</span></div>
-        {% for row in course.rows %}
+        {% for row in course.rows if not row.is_total %}
         <div class="grade-edit-row" data-row data-key="{{ row.key }}" data-school-grade="{{ row.school_grade_text or '' }}" data-school-weight="{{ row.school_weight_text or '' }}" data-seen-grade="{{ row.seen_grade_text or '' }}">
           <div><strong>{{ row.name }}</strong>
             {% if row.added %}<small>{{ t('自己新增') }} · <button type="button" class="link" data-remove>{{ t('刪除') }}</button></small>
@@ -25,7 +25,7 @@
       <div class="grade-edit-end">
       <p class="grade-edit-total" aria-live="polite" data-total="{{ t('比重合計 {value}%') }}" data-over="{{ t('比重合計 {value}%，超過 100% 了') }}"></p>
       <p class="grade-edit-error" role="alert" hidden></p>
-      <footer>{% if course.rows|rejectattr('added')|list %}<button type="button" class="link" data-restore-all>{{ t('全部改回學校的') }}</button>{% else %}<span></span>{% endif %}<button type="submit">{{ t('儲存') }}</button></footer>
+      <footer>{% if course.rows|rejectattr('added')|rejectattr('is_total')|list %}<button type="button" class="link" data-restore-all>{{ t('全部改回學校的') }}</button>{% else %}<span></span>{% endif %}<button type="submit">{{ t('儲存') }}</button></footer>
       </div>
       <template>
         <div class="grade-edit-row" data-row>
@@ -87,9 +87,10 @@
   {% if row.added and row.weight_text %}{% set _=notes.append(t('比重') ~ ' ' ~ row.weight_text ~ '%') %}
   {% elif row.custom_weight_text %}{% set _=notes.append(t('自己填的比重') ~ ' ' ~ row.weight_text ~ '%') %}
   {% elif row.weight_text %}{% set _=notes.append(t('比重') ~ ' ' ~ row.weight_text ~ '%') %}
-  {% elif not row.from_coursework %}{% set _=notes.append(t('沒有標示比重')) %}{% endif %}
+  {% elif not row.from_coursework and not row.is_total %}{% set _=notes.append(t('沒有標示比重')) %}{% endif %}
+  {% set title=t('學校公布總成績') if row.is_total else row.name %}
   {% if row.custom_grade_text and not row.added %}{% set _=notes.append(t('自己改的成績，學校是') ~ ' ' ~ row.school_grade_text if row.school_grade_text else t('自己填的成績')) %}{% endif %}
-  <article class="row"><div>{% if row.id %}<a href="/items/{{ row.id }}?back=/grades"><strong>{{ row.name }}</strong></a>{% else %}<strong>{{ row.name }}</strong>{% endif %}<small>{{ notes|join(' · ') }}</small></div>{% if row.percent is not none %}<svg class="grade-meter" aria-hidden="true"><rect class="track" width="100%" height="100%"/><rect class="earned" width="{{ row.percent }}%" height="100%"/></svg>{% endif %}{% if row.grade_text %}<span class="grade">{{ row.grade_text }}</span>{% else %}<small class="grade-missing">{{ t('還沒有成績') }}</small>{% endif %}</article>
+  <article class="row"><div>{% if row.id %}<a href="/items/{{ row.id }}?back=/grades"><strong>{{ title }}</strong></a>{% else %}<strong>{{ title }}</strong>{% endif %}{% if notes %}<small>{{ notes|join(' · ') }}</small>{% endif %}</div>{% if row.percent is not none %}<svg class="grade-meter" aria-hidden="true"><rect class="track" width="100%" height="100%"/><rect class="earned" width="{{ row.percent }}%" height="100%"/></svg>{% endif %}{% if row.grade_text %}<span class="grade">{{ row.grade_text }}</span>{% else %}<small class="grade-missing">{{ t('還沒有成績') }}</small>{% endif %}</article>
   {% endfor %}
   </div>
   </details>

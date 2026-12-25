@@ -121,7 +121,7 @@ EN = {
     "還沒有可以統計的課程": "No courses to show yet",
     "請先到「課程」頁選擇課程資料來源，同步後就會在這裡看到成績。": "Choose a data source on the Courses page first. Grades appear here after the next sync.",
     "已公布成績比重": "Published weight", "目前加權得分": "Weighted score so far", "已公布部分平均": "Average of published work",
-    "比重": "Weight", "沒有標示比重": "No weight given", "測驗成績": "Quiz score", "作業成績": "Assignment grade",
+    "比重": "Weight", "沒有標示比重": "No weight given", "學校公布總成績": "Total published by the school", "測驗成績": "Quiz score", "作業成績": "Assignment grade",
     "自己填的比重": "Your weight",
     "作業": "Assignment",
     "測驗": "Quiz",
