@@ -312,6 +312,22 @@ def test_each_score_column_hides_at_most_one_quiz():
     assert repeated_coursework([grade("Quiz 1 (10%)", "100"), *quizzes]) == {"Quiz 1"}
 
 
+def test_school_total_is_listed_last_and_never_counted():
+    own = {"1:report": edit(20.0, "88", name="Report")}
+    items = [grade("總成績", "78", 1), grade("Midterm (30%)", "80", 2), grade("平時成績", "85", 3), homework("HW1", None, "90")]
+    rows = build_rows(items, own)
+    assert [(row["name"], row["is_total"]) for row in rows] == [
+        ("Midterm", False), ("平時成績", False), ("HW1", False), ("Report", False), ("總成績", True),
+    ]
+    assert summarize(rows)["published_weight"] == "50"
+    # Only a whole-column name without a weight is a total, and an edited one keeps showing what was typed.
+    for items, edits in (
+        ([grade("Total quiz score", "78")], {}), ([grade("總成績 (100%)", "78")], {}), ([homework("總成績", None, "78")], {}),
+        ([grade("總成績", "78")], {"1:總成績": edit(40.0)}), ([grade("總成績", "78")], {"1:總成績": edit(grade_text="80", seen="78")}),
+    ):
+        assert [row["is_total"] for row in build_rows(items, edits)] == [False]
+
+
 def test_own_grade_on_homework_the_school_has_not_scored():
     rows = build_rows([homework("HW1", 20.0)], {"1:hw1": edit(grade_text="90")})
     assert (rows[0]["grade_text"], rows[0]["school_grade_text"], rows[0]["school_changed"]) == ("90", None, False)
@@ -657,6 +673,27 @@ def test_same_quiz_is_listed_once_on_both_grade_pages(web):  # noqa: F811
         assert "Midterm" in page and "期中測驗" not in page  # the same quiz, already on the score page
         assert "課堂測驗" in page and "Lab1" in page  # everything else stays
     assert "期中測驗" in client.get(f"/courses/{group}/assignments").text  # still listed as a quiz
+
+
+def test_school_total_row_has_no_weight_note(web):  # noqa: F811
+    client, _settings, db, owner = web
+    headers = login(client)
+    group = seed_page(db, owner)["weighted"]
+    with db.session() as session:
+        source_id = session.scalar(select(CourseSelection.source_id).where(CourseSelection.group_id == group))
+        for position, title, text in ((0, "總成績", "25"), (3, "平時成績", "70")):
+            session.add(LearningItem(
+                owner_id=owner.id, source_course_id=source_id, remote_item_id=f"score:1:{position}:{title}",
+                kind="grade", title=title, remote_status="graded", grade_text=text,
+            ))
+    page = section(client.get("/grades").text, "作業系統")
+    details, dialog = page.split("<dialog", 1)
+    assert details.index("Midterm") < details.index("平時成績") < details.index("學校公布總成績")
+    assert re.search(r"平時成績</strong></a><small>沒有標示比重</small>", details)
+    assert re.search(r"學校公布總成績</strong></a></div>", details)  # no note under it
+    assert "平時成績" in dialog and "總成績" not in dialog  # it is a result, so there is nothing to fill in
+    client.put("/api/v1/settings/language", headers=headers, json={"locale": "en"})
+    assert "Total published by the school" in client.get("/grades").text
 
 
 def test_grades_page_is_private_to_its_owner_and_translated(web):  # noqa: F811

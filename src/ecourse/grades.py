@@ -14,6 +14,9 @@ DEFAULT_MAXIMUM = 100.0
 # 目標試算的拉桿一開始停在幾分。
 DEFAULT_TARGET = 80
 
+# 學校的總成績欄位會用的名稱（比對時不分大小寫）；它是其他項目加起來的結果，不是一個項目。
+TOTAL_NAMES = frozenset({"總成績", "總分", "課程總分", "total", "total score", "total grade", "course total"})
+
 # 例如「Midterm (15%)」：抓出名稱「Midterm」和比重「15」。
 _WEIGHT_PATTERN = re.compile(r"^(.*?)\s*[(（]\s*(\d+(?:\.\d+)?)\s*[%％]\s*[)）]$")
 # 例如「85」、「85.5 / 100」、「85 分」、「85%」。整段都要符合，「A+」或「通過」就不算數字。
@@ -170,6 +173,8 @@ def make_row(key: str, item: dict, edit: dict) -> dict:
         "kind": item.get("kind"),
         "added": added,
         "from_coursework": not added and item.get("kind") != "grade",
+        # 學校公布的總成績；使用者替它填過比重或成績時，照一般項目處理，填的內容才看得到。
+        "is_total": item.get("kind") == "grade" and weight is None and not edit and name.casefold() in TOTAL_NAMES,
         "weight": weight,
         "weight_text": format_number(weight) if weight is not None else None,
         "school_weight_text": format_number(school_weight) if school_weight is not None else None,
@@ -238,7 +243,15 @@ def build_rows(items: list[dict], edits: dict[str, dict] | None = None) -> list[
     for key, edit in edits.items():
         if edit.get("name") and key not in used:
             rows.append(make_row(key, {}, edit))
-    return rows
+
+    ordered = []  # 一般項目，照原本的順序
+    totals = []  # 學校公布的總成績，固定放在最下面
+    for row in rows:
+        if row["is_total"]:
+            totals.append(row)
+        else:
+            ordered.append(row)
+    return ordered + totals
 
 
 def build_progress(published_weight: float, earned: float, has_text_grade: bool) -> dict:
