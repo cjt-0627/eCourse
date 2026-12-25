@@ -176,3 +176,15 @@ dialog{width:min(520px,calc(100% - 2rem));border:1px solid var(--line);border-ra
 }
 
 }
+
+.course-controls:has(button:not([hidden])) {display:flex;justify-content:flex-end;margin-bottom:1rem}
+.course-grid[data-overview] {grid-template-columns:repeat(auto-fill,minmax(min(100%,17rem),1fr));grid-template-rows:auto}
+.course-grid [data-course-lane=overview] {display:contents}
+.course-grid:not([data-overview]) [data-course-lane=overview] {display:none}
+.course-grid[data-overview] :is(.course-platform-lane,.course-platform-cards) {display:contents}
+.course-grid[data-overview]:has([data-course-lane=overview]) .course-platform-lane {display:none}
+.course-grid[data-overview] :is(.course-platform-lane>header,.lane-empty,.source-choices) {display:none}
+.course-grid[data-overview] .course-tile-link {cursor:pointer}
+.course-grid[data-overview] .course-grip {cursor:grab}
+.course-grid[data-overview] .course-tile-link {height:100%;padding:1rem}
+.course-grid[data-overview] .course-tile-link h2 {margin-right:1.6rem}

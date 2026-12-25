@@ -19,10 +19,7 @@ const links = JSON.parse(destinations).map(([key, href, title]) => ({
 </script>
 
 <template>
-  <a href="/" class="wordmark">
-    <UIcon name="i-lucide-graduation-cap" class="emblem" aria-hidden="true" />
-    eCourse
-  </a>
+  <a class="brand" aria-label="eCourse" href="/"><svg class="mark" viewBox="3.35 3.35 17.3 17.3" aria-hidden="true"><path d="M4.5 12h15a7.5 7.5 0 1 0-2.2 5.3M12 12v7.5"/></svg><b>Course</b></a>
   <nav class="destinations" :aria-label="label">
     <UButton
       v-for="link in links" :key="link.key" :href="link.href"
@@ -66,18 +63,6 @@ const links = JSON.parse(destinations).map(([key, href, title]) => ({
   border-color: var(--ui-border);
   height: 100dvh;
 }
-.wordmark {
-  display: inline-flex;
-  align-items: center;
-  gap: .65rem;
-  padding: .4rem .65rem;
-  color: var(--ui-text-highlighted);
-  font-weight: 750;
-  font-size: 1.35rem;
-  letter-spacing: -.045em;
-  text-decoration: none;
-}
-.emblem { color: var(--ui-primary); width: 1.8rem; height: 1.8rem; }
 .destinations { margin: 2rem 0; display: grid; gap: .35rem; }
 .destination, .guide, .logout {
   display: flex;
@@ -135,7 +120,7 @@ const links = JSON.parse(destinations).map(([key, href, title]) => ({
     border: 0;
     border-bottom: 1px solid var(--ui-border);
   }
-  .wordmark { padding: 0 .25rem; font-size: 1.15rem; gap: .5rem; }
+  .shell > aside .brand { padding: 0 .25rem; font-size: 1.6rem; }
   .profile { margin: 0; display: flex; }
   .identity { padding: 0; margin: 0; border: none; }
   .initials, .username, .guide-label { display: none; }

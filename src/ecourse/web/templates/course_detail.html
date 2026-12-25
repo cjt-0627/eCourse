@@ -31,11 +31,14 @@
 
 {% if section == 'materials' %}
 {% set materials_list = data.get('materials',[]) %}
-{% set has_downloadable_materials = materials_list|selectattr('external_url')|list|length > 0 %}
+{% set selectable = namespace(ids=[]) %}
+{% for material in materials_list if material.external_url and '/mod/url/' not in material.external_url %}
+  {% set selectable.ids = selectable.ids + [material.id] %}
+{% endfor %}
 <section class="panel course-section" id="materials" data-course-id="{{ data.get('id') }}">
 <header class="materials-header">
   <div><h2>{{ t('教材') }}</h2></div>
-  {% if has_downloadable_materials %}
+  {% if selectable.ids %}
   <div class="materials-actions">
     <button type="button" class="secondary" data-material-action="enter-select">{{ t('選取') }}</button>
     <div class="materials-select-toolbar" data-material-toolbar hidden>
@@ -47,7 +50,8 @@
   </div>
   {% endif %}
 </header>
-{% for material in materials_list %}<article class="row resource-row"{% if material.get('external_url') %} data-material-id="{{ material.get('id') }}"{% endif %}><div class="resource-main">{% if material.get('external_url') %}<input type="checkbox" class="material-checkbox" aria-label="{{ material.get('title') }}" tabindex="-1">{% endif %}<div><strong>{{ material.get('title') }}</strong><small>{{ material.get('section_title') or t('未分類') }} · {{ material.get('kind') or t('教材') }} · {{ 'eLearn' if material.get('platform') == 'elearn' else 'eeclass' }}</small></div></div>{% if material.get('external_url') %}<button class="secondary resource-open-btn" data-action="open-platform" data-platform="{{ material.get('platform') }}" data-target-url="{{ material.get('external_url') }}">{{ t('開啟／下載') }}</button>{% endif %}</article>{% else %}<div class="empty compact"><p>{{ t('目前沒有已同步的教材。') }}</p></div>{% endfor %}
+<p class="fine" data-download-result role="status" hidden></p>
+{% for material in materials_list %}<article class="row resource-row"{% if material.id in selectable.ids %} data-material-id="{{ material.get('id') }}"{% endif %}><div class="resource-main">{% if material.id in selectable.ids %}<input type="checkbox" class="material-checkbox" aria-label="{{ material.get('title') }}" tabindex="-1">{% endif %}<div><strong>{{ material.get('title') }}</strong><small>{{ material.get('section_title') or t('未分類') }} · {{ material.get('kind') or t('教材') }} · {{ 'eLearn' if material.get('platform') == 'elearn' else 'eeclass' }}</small></div></div>{% if material.get('external_url') %}<button class="secondary resource-open-btn" data-action="open-platform" data-platform="{{ material.get('platform') }}" data-target-url="{{ material.get('external_url') }}">{{ t('開啟／下載') }}</button>{% endif %}</article>{% else %}<div class="empty compact"><p>{{ t('目前沒有已同步的教材。') }}</p></div>{% endfor %}
 </section>
 {% endif %}
 

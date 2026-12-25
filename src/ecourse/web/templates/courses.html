@@ -5,7 +5,10 @@
 {% set en = locale == 'en' %}
 {% set pending = rows|selectattr('selection_required')|list|length %}
 {% if rows %}
-<div class="course-toolbar">
+<div class="course-controls">
+  <button type="button" class="secondary" data-edit-platforms aria-controls="course-board" aria-expanded="false" {% if pending %}hidden{% endif %}>{{ 'Edit platforms' if en else '設定課程平台' }}</button>
+</div>
+<div class="course-toolbar" {% if not pending %}hidden{% endif %}>
   <div><strong>{{ 'Course sources' if en else '課程來源' }}</strong>
     <p class="fine">{{ 'Drag a course or tap an option. Choose “No online platform” to turn off sync for this course.' if en else '拖曳課程或點選卡片上的選項。選擇「不使用線上平台」即可停止同步該課程。' }}</p>
   </div>
@@ -40,7 +43,7 @@
 </article>
 {% endmacro %}
 {% if rows %}
-<section class="course-grid" data-course-grid data-owner="{{ user.id }}" aria-label="{{ t('全部課程') }}">
+<section id="course-board" class="course-grid" {% if not pending %}data-overview{% endif %} data-course-grid data-owner="{{ user.id }}" aria-label="{{ t('全部課程') }}">
 {% for platform, label in [('pending',t('待設定')),('eeclass','eeclass'),('elearn','eLearn'),('disabled',t('不使用線上平台'))] %}
   <section class="course-platform-lane {{ 'course-platform-disabled' if platform == 'disabled' }}" data-column="{{ platform }}" aria-labelledby="{{ platform }}-courses-heading">
     <header><h2 id="{{ platform }}-courses-heading">{{ label }}</h2><span data-count></span></header>

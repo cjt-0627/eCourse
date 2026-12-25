@@ -17,6 +17,9 @@ def test_theme_persistence_and_same_tab_navigation():
              "/settings/connections": "connections", "/settings/appearance": "appearance",
              "/status": "status", "/courses/demo/materials": "course_detail"}
 
+    downloads = []
+    materials = [{"id": str(i), "title": f"Notes {i}", "external_url": f"https://eeclass.nthu.edu.tw/media/doc/{i}"} for i in range(5)]
+    other = {"id": "other", "display_name": "Physics", "selection_required": False, "display_platform": "eeclass", "sources": []}
     writes = []
     pending = []
     course = {"id": "demo", "display_name": "Calculus", "selection_required": True, "rows": [],
@@ -30,11 +33,14 @@ def test_theme_persistence_and_same_tab_navigation():
             writes.append(route.request.post_data_json)
             pending.append(route)
             return
+        if path.endswith("/materials/download"):
+            downloads.append(route.request.post_data_json)
+            return route.fulfill(json={"data": {"status": "succeeded", "download_url": "data:application/zip;base64,UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==", "filename": "demo.zip", "downloaded_count": 4}})
         if path not in paths:
             return route.fulfill(json={"data": {}})
         name = paths[path]
         html = templates.get_template(name + ".html").render(
-            user={"id": 1, "login_name": "Student"}, data={"id": "demo", "courses": [course], "waiting": [course]}, locale="zh-Hant",
+            user={"id": 1, "login_name": "Student"}, data={"id": "demo", "courses": [course, other], "materials": materials, "waiting": [course]}, locale="zh-Hant",
             partial=route.request.headers.get('x-ecourse-view') == 'main', title=name, active=name, first_run={"tutorial_completed": True, "done": True},
             course_name=lambda title, *args: title, t=lambda label: label,
         )
@@ -44,17 +50,53 @@ def test_theme_persistence_and_same_tab_navigation():
         if not Path(driver.chromium.executable_path).exists():
             pytest.skip("Install Playwright Chromium for browser tests")
         browser = driver.chromium.launch()
-        page = browser.new_page()
+        page = browser.new_page(accept_downloads=True)
         page.set_default_timeout(4000)
         page.route("**/*", serve)
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto("http://localhost/")
         page.locator('#navigation [aria-haspopup="dialog"]').click()
+        brand = page.locator('#navigation[data-v-app] .brand')
+        assert brand.inner_text() == "Course"
+        assert brand.locator("svg.mark path").get_attribute("d") in (WEB / "static/logo.svg").read_text()
         drawer = page.locator("dialog.theme-drawer")
+        drawer.locator('[data-swatch="red"]').click()
+        zero = drawer.locator('[data-option="radius-none"]')
+        for mode, expected in [("light", "rgb(255, 255, 255)"), ("dark", "rgb(0, 0, 0)")]:
+            drawer.locator(f'[data-option="mode-{mode}"]').click()
+            page.mouse.move(0, 0)
+            page.wait_for_function("""expected => {
+                const button = document.querySelector('.theme-drawer [data-option=radius-none]')
+                return getComputedStyle(button).color === expected
+            }""", arg=expected)
+            assert zero.get_attribute("aria-pressed") == "false"
+            zero.hover()
+            page.wait_for_function("""expected => {
+                const button = document.querySelector('.theme-drawer [data-option=radius-none]')
+                return getComputedStyle(button).color !== expected
+            }""", arg=expected)
         drawer.locator('[data-swatch="violet"]').click()
         for mode in ["dark", "light"]:
             drawer.locator(f'[data-option="mode-{mode}"]').click()
+            page.mouse.move(0, 0)
+            page.wait_for_timeout(250)
+            pairs = drawer.evaluate("""async drawer => {
+                const pairs = []
+                const active = document.querySelector('#navigation .destination[aria-current=page]')
+                for (const chip of drawer.querySelectorAll('.swatches:not(.backgrounds) button')) {
+                    const preview = getComputedStyle(chip).backgroundColor
+                    chip.click()
+                    await new Promise(requestAnimationFrame)
+                    await Promise.all(active.getAnimations().map(animation => animation.finished))
+                    pairs.push([chip.dataset.swatch, preview, getComputedStyle(active).color])
+                }
+                return pairs
+            }""")
+            assert len(pairs) == 17
+            for name, preview, applied in pairs:
+                assert preview == applied, (mode, name, preview, applied)
+            drawer.locator('[data-swatch="violet"]').click()
             backgrounds = {}
             for name in ["slate", "stone", "zinc", "neutral", "olive", "taupe", "mist", "mauve", "gray"]:
                 drawer.locator(f'[data-swatch="{name}"]').click()
@@ -113,8 +155,17 @@ def test_theme_persistence_and_same_tab_navigation():
                 # Hold the response to verify that the drop stays put during the write.
                 page.wait_for_selector('[data-column="elearn"] [data-course-id="demo"][aria-busy=true]')
                 pending.pop().fulfill(json={"data": {"source_versions": {"source": 2}}})
-                page.wait_for_selector('[data-column="elearn"] [data-course-id="demo"][aria-busy=false]')
+                page.wait_for_selector('[data-overview] [data-course-id="demo"][aria-busy=false]')
                 assert pending_lane.is_hidden()
+                edit = page.locator('[data-edit-platforms]')
+                assert edit.is_visible()
+                assert page.locator('.course-platform-lane > header:visible, .source-choices:visible').count() == 0
+                assert page.locator('[data-course-id="demo"] a').is_visible()
+                overview = page.locator('[data-course-grid][data-overview]')
+                assert overview.count() == 1
+                overview.locator('[data-course-id="demo"] .course-grip').drag_to(overview.locator('[data-course-id="other"]'))
+                assert overview.locator('[data-course-id]').first.get_attribute('data-course-id') == "demo"
+                edit.click()
                 left, right, offline = [
                     page.locator(f'[data-column="{name}"]').bounding_box()
                     for name in ("eeclass", "elearn", "disabled")
@@ -129,6 +180,8 @@ def test_theme_persistence_and_same_tab_navigation():
                 page.wait_for_selector('[data-column="elearn"] .assignment-error')
                 assert page.locator('[data-choice="elearn"][aria-pressed=true]').count() == 1
                 assert page.locator('[data-column="disabled"] [data-count]').inner_text() == "0"
+                edit.click()
+                assert overview.count() == 1
             if path == "/grades":
                 page.locator("[data-edit]").click()
                 assert page.locator("dialog.grade-edits").is_visible()
@@ -144,7 +197,20 @@ def test_theme_persistence_and_same_tab_navigation():
         assert page.evaluate("window.originalSidebar === document.querySelector('#navigation')")
         page.goto("http://localhost/courses/demo/materials")
         assert page.locator('.course-tabs a[target="_blank"]').count() == 0
+        page.locator('[data-material-action="enter-select"]').click()
+        rows = page.locator('.resource-row')
+        assert rows.nth(0).locator(".resource-open-btn").is_hidden()
+        rows.nth(0).click()
+        rows.nth(2).locator('input').click()
+        rows.nth(4).click(modifiers=["Shift"])
+        assert page.locator('.material-checkbox:checked').count() == 4
+        assert rows.nth(3).bounding_box()["y"] > rows.nth(2).evaluate("el => el.getBoundingClientRect().bottom")
+        with page.expect_download() as saved:
+            page.locator('[data-material-action="download-selected"]').click()
+        assert saved.value.failure() is None
+        assert downloads == [{"material_ids": ["0", "2", "3", "4"]}]
         page.set_viewport_size({"width": 390, "height": 820})
+        assert brand.locator("svg.mark").is_visible()
         page.locator('#navigation .destination[href="/"]').click()
         page.wait_for_url("http://localhost/")
         page.locator('#navigation [aria-haspopup="dialog"]').click()

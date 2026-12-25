@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 import re
 import time
 import zipfile
@@ -104,12 +105,14 @@ def test_extract_platform_file_urls_enforces_host_allowlist():
     eeclass_html = """
     <html><body>
       <a href="/sys/read_attach.php?id=55" download>Download PDF</a>
+      <a href="/document/export/14">下載原始檔</a>
       <a href="https://evil.example/file.pdf" download>Evil</a>
       <iframe src="/sys/pdfjs/viewer.html?file=%2Fsysdata%2Fdoc%2Flecture.pdf"></iframe>
     </body></html>
     """
     assert extract_eeclass_file_urls(eeclass_html, "https://eeclass.nthu.edu.tw/media/doc/55") == [
         "https://eeclass.nthu.edu.tw/sys/read_attach.php?id=55",
+        "https://eeclass.nthu.edu.tw/document/export/14",
         "https://eeclass.nthu.edu.tw/sysdata/doc/lecture.pdf",
     ]
 
@@ -219,6 +222,7 @@ def test_course_materials_selection_ui_and_download_flow(tmp_path):
         assert 'data-material-action="enter-select"' in page.text
         assert 'data-material-toolbar hidden' in page.text
         assert f'data-material-id="{id_pdf}"' in page.text
+        assert f'data-material-id="{id_url}"' not in page.text
         assert 'class="material-checkbox"' in page.text
 
         # 2. Single file selected -> returned directly without ZIP wrapper
@@ -260,3 +264,29 @@ def test_course_materials_selection_ui_and_download_flow(tmp_path):
             assert archive.read("week1.pdf") == b"%PDF-1.4 week1"
             assert archive.read("投影片2.pdf") == b"%PDF-1.4 week2"
             assert "參考網站" in archive.read("下載說明.txt").decode("utf-8")
+
+
+def test_eeclass_pdf_link_added_after_page_load():
+    import asyncio
+    from playwright.async_api import async_playwright
+    from ecourse.downloads import rendered_eeclass_links
+
+    async def check():
+        async with async_playwright() as driver:
+            if not Path(driver.chromium.executable_path).exists():
+                pytest.skip("Install Chromium to exercise the PDF viewer")
+            browser = await driver.chromium.launch()
+            context = await browser.new_context()
+            html = """<body><script>
+              setTimeout(() => document.body.innerHTML = '
+                <button data-download-url="/files/123">下載</button>
+                <iframe data-src="/viewer.html?file=%2Fdocs%2Fguide.pdf"></iframe>
+                <a href="https://example.org/file.pdf" download>Download</a>
+              ', 80)
+            </script></body>""".replace("\n", "")
+            await context.route("**/*", lambda route: route.fulfill(content_type="text/html", body=html))
+            links = await rendered_eeclass_links(context, "https://eeclass.nthu.edu.tw/media/doc/12")
+            assert links == ["https://eeclass.nthu.edu.tw/files/123", "https://eeclass.nthu.edu.tw/docs/guide.pdf"]
+            await browser.close()
+
+    asyncio.run(check())

@@ -592,35 +592,33 @@ function bindPage() {
         }
       } catch {}
     };
+    const overviewLane = document.createElement('div');
+    overviewLane.dataset.courseLane = 'overview';
+    courseGrid.append(overviewLane);
+    const rank = new Map();
+    function rememberOrder(ids) {
+      rank.clear();
+      for (const id of ids) if (typeof id === 'string' && !rank.has(id)) rank.set(id, rank.size);
+    }
     try {
       const saved = JSON.parse(localStorage.getItem(key) || '[]');
-      if (Array.isArray(saved) && saved.length > 0) {
+      if (Array.isArray(saved) && saved.length) {
         syncOrderCookie(saved);
-        const rank = new Map();
-        saved.forEach(id => {
-          if (typeof id === 'string' && !rank.has(id)) rank.set(id, rank.size);
-        });
-        if (rank.size > 0) {
-          courseGrid.querySelectorAll('[data-course-lane]').forEach(lane => {
-            const laneCards = [...lane.querySelectorAll('[data-course-id]')];
-            const desired = laneCards
-              .map((card, index) => ({card, index, id: card.dataset.courseId}))
-              .sort((a, b) => {
-                const ar = rank.has(a.id) ? rank.get(a.id) : Number.MAX_SAFE_INTEGER;
-                const br = rank.has(b.id) ? rank.get(b.id) : Number.MAX_SAFE_INTEGER;
-                return ar !== br ? ar - br : a.index - b.index;
-              })
-              .map(entry => entry.card);
-            if (desired.some((card, i) => card !== laneCards[i])) {
-              desired.forEach(card => lane.append(card));
-            }
-          });
-        }
+        rememberOrder(saved);
       }
     } catch {}
+    function placeCards(rows, overview) {
+      const position = card => rank.get(card.dataset.courseId) ?? Infinity;
+      for (const card of rows.sort((a, b) => position(a) - position(b))) {
+        const lane = overview ? overviewLane : courseGrid.querySelector(`[data-course-lane="${card.dataset.platform}"]`);
+        lane.append(card);
+      }
+    }
+    let showingOverview;
     const save = card => {
       const rows = cards();
       const ids = rows.map(row => row.dataset.courseId);
+      rememberOrder(ids);
       syncOrderCookie(ids);
       try {
         localStorage.setItem(key, JSON.stringify(ids));
@@ -630,13 +628,38 @@ function bindPage() {
       }
     };
     const columns = [...courseGrid.querySelectorAll('[data-column]')];
+    const editPlatforms = document.querySelector('[data-edit-platforms]');
+    const toolbar = document.querySelector('.course-toolbar');
+    let editing = false;
     const refreshBoard = () => {
+      const rows = cards();
+      const configured = rows.filter(card => card.dataset.platform !== 'pending').length;
+      toolbar.querySelector('[data-progress]').textContent = configured;
+      const busy = rows.some(card => card.ariaBusy === 'true');
+      const complete = configured === rows.length && !busy;
+      const overview = complete && !editing;
+      if (showingOverview !== overview) {
+        placeCards(rows, overview);
+        showingOverview = overview;
+      }
       for (const column of columns) {
         const count = column.querySelectorAll('[data-course-id]').length;
         column.querySelector('[data-count]').textContent = count;
       }
-      document.querySelector('[data-progress]').textContent = cards().filter(card => card.dataset.platform !== 'pending').length;
+      courseGrid.toggleAttribute('data-overview', overview);
+      toolbar.hidden = overview;
+      editPlatforms.hidden = !complete && !editing;
+      editPlatforms.disabled = busy;
+      editPlatforms.setAttribute('aria-expanded', String(editing));
+      editPlatforms.textContent = editing ? (locale === 'en' ? 'Done' : '完成設定')
+        : (locale === 'en' ? 'Edit platforms' : '設定課程平台');
+      if (overview) status.textContent = '';
+
     };
+    editPlatforms.addEventListener('click', () => {
+      editing = !editing;
+      refreshBoard();
+    });
     refreshBoard();
     function restorePosition({card, lane, original}) {
       // Other cards may have left the lane during a concurrent save.
@@ -693,6 +716,7 @@ function bindPage() {
         boardError(card, (locale === 'en' ? 'Could not save. ' : '未能儲存。') + error.message);
       } finally {
         card.ariaBusy = 'false';
+        refreshBoard();
       }
     }
     courseGrid.addEventListener('click', event => {
@@ -741,6 +765,7 @@ function bindPage() {
     });
     function locateDrop(event) {
       const hit = document.elementFromPoint(event.clientX, event.clientY);
+      if (drag.lane === overviewLane) return hit?.closest('[data-course-id]');
       const column = hit?.closest('[data-column]');
       const platform = column?.dataset.column;
       const choices = [...drag.card.querySelectorAll('[data-choice]')].filter(button => button.dataset.choice === platform);
@@ -877,25 +902,14 @@ function bindPage() {
       syncSelectionUI();
     }
 
-    function selectRange(fromIndex, toIndex, additive) {
-      if (!additive) selected.clear();
-      const start = Math.min(fromIndex, toIndex);
-      const end = Math.max(fromIndex, toIndex);
-      for (let i = start; i <= end; i += 1) selected.add(i);
-    }
-
-    function handleRowSelection(index, event, fromCheckbox) {
+    function handleRowSelection(index, event) {
       if (!selecting || downloading) return;
-      const isMeta = event.metaKey || event.ctrlKey;
       if (event.shiftKey && anchorIndex !== null) {
-        selectRange(anchorIndex, index, isMeta);
-      } else if (isMeta || fromCheckbox) {
+        const end = Math.max(anchorIndex, index);
+        for (let i = Math.min(anchorIndex, index); i <= end; i++) selected.add(i);
+      } else {
         if (selected.has(index)) selected.delete(index);
         else selected.add(index);
-        anchorIndex = index;
-      } else {
-        selected.clear();
-        selected.add(index);
         anchorIndex = index;
       }
       syncSelectionUI();
@@ -920,14 +934,13 @@ function bindPage() {
       const checkbox = row.querySelector(".material-checkbox");
       checkbox?.addEventListener("click", event => {
         event.stopPropagation();
-        // Keep native checkbox toggle synchronized with our selection state.
-        event.preventDefault();
-        handleRowSelection(index, event, true);
+        if (downloading) event.preventDefault();
+        handleRowSelection(index, event);
       });
       row.addEventListener("click", event => {
         if (!selecting || downloading) return;
         if (event.target.closest("button, a, .material-checkbox")) return;
-        handleRowSelection(index, event, false);
+        handleRowSelection(index, event);
       });
     });
 
@@ -954,6 +967,14 @@ function bindPage() {
         .filter(Boolean);
       if (!materialIds.length) return;
 
+      if (materialIds.length > 50) {
+        notice(locale === 'en' ? 'Choose up to 50 materials per download.' : '單次最多下載 50 份教材，請分批選取。', true);
+        return;
+      }
+      const result = materialsPanel.querySelector('[data-download-result]');
+      result.hidden = true;
+      result.replaceChildren();
+      for (const row of rows) row.querySelector('.download-reason')?.remove();
       downloading = true;
       downloadButton.disabled = true;
       if (toggleAllButton) toggleAllButton.disabled = true;
@@ -974,14 +995,22 @@ function bindPage() {
           await delay(500);
           job = await api(`/api/v1/downloads/${encodeURIComponent(job.id)}`);
         }
+        for (const item of job.skipped || []) {
+          const row = rows.find(row => row.dataset.materialId === item.id);
+          if (!row) continue;
+          const reason = document.createElement('small');
+          reason.className = 'download-reason error';
+          reason.textContent = item.reason;
+          row.querySelector('.resource-main > div').append(reason);
+        }
         if (job.status === "succeeded" && job.download_url) {
           const link = document.createElement("a");
           link.href = job.download_url;
           link.download = job.filename || "";
-          link.hidden = true;
-          document.body.append(link);
+          link.textContent = locale === 'en' ? 'Download again' : '未自動下載？點此下載';
+          result.append(link);
+          result.hidden = false;
           link.click();
-          link.remove();
           notice(formatSuccess(job.downloaded_count || 0, (job.skipped || []).length));
           downloading = false;
           exitSelectMode();
