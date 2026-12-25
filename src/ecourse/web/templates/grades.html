@@ -45,7 +45,7 @@
 {% endif %}
 {% for course in graded %}
 <section class="panel course-section grade-course" aria-labelledby="grades-{{ course.id }}">
-  <header><h2 id="grades-{{ course.id }}"><a href="/courses/{{ course.id }}/grades">{{ name(course) }}</a></h2><button type="button" class="link" data-edit="edit-{{ course.id }}">{{ t('編輯成績') }}</button></header>
+  <header class="grade-head"><h2 id="grades-{{ course.id }}"><a href="/courses/{{ course.id }}/grades">{{ name(course) }}</a></h2><button type="button" class="link" data-edit="edit-{{ course.id }}">{{ t('編輯成績') }}</button></header>
   {% if course.stale %}<p class="grade-stale">{% if course.scan_state == 'failed' %}{{ t('這次沒有讀到成績頁，以下是之前抓到的成績。') }}{% else %}{{ t('學校網站目前沒有顯示這門課的成績頁，以下是之前抓到的成績。') }}{% endif %}</p>{% endif %}
   {% for row in course.rows if row.school_changed %}
   <div class="grade-changed" data-path="/api/v1/courses/{{ course.id }}/grade-edits" data-key="{{ row.key }}" data-mine="{{ row.custom_grade_text }}" data-weight="{{ row.custom_weight_text or '' }}" data-school-grade="{{ row.school_grade_text }}" data-saved="{{ t('成績已儲存。') }}">
@@ -78,7 +78,7 @@
   </div>
   {% endif %}
   {% elif course.no_scores_yet %}<p class="fine">{{ t('還沒有公布分數，公布後就會開始計算總分。') }}</p>{% else %}<p class="fine">{{ t('這門課沒有可以計算的比重，按「編輯成績」填上就能看到總分進度和目標試算。') }}</p>{% endif %}
-  <details class="grade-details">
+  <details class="grade-details" id="details-{{ course.id }}">
   <summary><span>{{ t('成績明細') }}</span><small>{{ course.rows|length }} {{ t('項') }}</small></summary>
   <div class="grade-rows">
   {% for row in course.rows %}

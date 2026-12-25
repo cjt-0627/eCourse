@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from playwright.sync_api import sync_playwright
 from sqlalchemy import inspect, select
 from sqlalchemy import text as sql
 
@@ -20,7 +21,7 @@ from ecourse.parsing.html import parse_eeclass_activity_page
 from ecourse.services import Service
 from ecourse.worker import Worker
 
-from tests.test_web import login, web  # noqa: F401  (pytest fixture)
+from tests.test_web import ORIGIN, login, web  # noqa: F401  (pytest fixture)
 
 
 # --- pure calculation -------------------------------------------------------
@@ -566,11 +567,11 @@ def test_grades_page_shows_every_course(web):  # noqa: F811
     assert weighted.index("Midterm") < weighted.index("Lab1") and "比重 20%" in weighted
     assert f'href="/courses/{groups["weighted"]}/grades"' in weighted and "這次沒有讀到" not in weighted
     # Only the summary is visible at first: every score sits in a closed <details>.
-    before, details = weighted.split('<details class="grade-details">')
+    before, details = re.split(r'<details class="grade-details" id="[^"]+">', weighted)
     assert "已公布部分平均" in before and 'class="grade"' not in before
     assert re.search(r"成績明細</span><small>2 項</small></summary>", details)
     assert details.index("</summary>") < details.index("Midterm") < details.index("Lab1") < details.index("</details>")
-    assert page.count('<details class="grade-details">') == 3  # one per course with grades, all closed
+    assert len(re.findall(r'<details class="grade-details" id="[^"]+">', page)) == 3  # one per course with grades, all closed
 
     stale = section(page, "線性代數")
     assert "77" in stale and "以下是之前抓到的成績" in stale and "沒有可以計算的比重" in stale
@@ -704,6 +705,67 @@ def test_owner_chooses_when_the_school_updates_an_edited_grade(web):  # noqa: F8
     save(client, headers, group_id, item("1:midterm", None, 25, school_grade="85"))  # use the school's
     page = section(client.get("/grades").text, "作業系統")
     assert '<span class="grade">85</span>' in page and "自己填的比重 25%" in page  # the weight stays
+
+
+def test_saving_keeps_the_place_on_the_page(web):  # noqa: F811
+    """Use the real page in a browser; every request is answered by the test client."""
+    client, _settings, db, owner = web
+    headers = login(client)
+    groups = seed_page(db, owner)
+    assert client.post("/api/v1/tutorial/complete", headers=headers).status_code == 200
+    assert save(client, headers, groups["homework"], item("1:期中測驗", "60", 30)).status_code == 200
+
+    def serve(route):
+        request = route.request
+        sent = {name: value for name, value in request.headers.items() if name in ("content-type", "x-csrf-token", "x-ecourse-view")}
+        answer = client.request(request.method, request.url, content=request.post_data_buffer, headers={**sent, "Origin": ORIGIN})
+        kept = {name: value for name, value in answer.headers.items() if name not in ("content-encoding", "content-length")}
+        route.fulfill(status=answer.status_code, headers=kept, body=answer.content)
+
+    with sync_playwright() as driver:
+        if not Path(driver.chromium.executable_path).exists():
+            pytest.skip("Install Playwright Chromium for browser tests")
+        browser = driver.chromium.launch()
+        page = browser.new_page(viewport={"width": 1100, "height": 500})
+        page.set_default_timeout(5000)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("**/*", serve)
+        page.goto(ORIGIN + "/grades")
+        page.locator(f"#details-{groups['weighted']} summary").click()  # opened above the course being edited
+        edit = page.locator(f'[data-edit="edit-{groups["homework"]}"]')
+        title, button = page.locator(f"#grades-{groups['homework']}").bounding_box(), edit.bounding_box()
+        assert button["x"] > title["x"] + title["width"] and button["y"] < title["y"] + title["height"]  # beside the name
+
+        def save_and_compare(press):
+            edit.evaluate("button => window.scrollBy({top: button.getBoundingClientRect().top - 120, behavior: 'instant'})")
+            before = edit.bounding_box()["y"]
+            assert page.evaluate("scrollY") > 100
+            with page.expect_navigation():
+                press()
+            assert abs(edit.bounding_box()["y"] - before) <= 1
+            page.locator(".notice-floating").wait_for()
+            assert 0 <= page.locator("#notice").bounding_box()["y"] < 100
+            assert page.locator(".grade-details[open]").count() == 1
+
+        def edit_a_grade():
+            edit.click()
+            dialog = page.locator(f"#edit-{groups['homework']}")
+            dialog.locator('[data-key="1:期中測驗"] [data-grade]').fill("70")
+            dialog.locator("button[type=submit]").click()
+
+        save_and_compare(edit_a_grade)
+        assert saved(db)["1:期中測驗"][2] == "70"
+        with db.session() as session:
+            session.scalar(select(LearningItem).where(LearningItem.title == "期中測驗")).grade_text = "91"
+        page.reload()
+        assert page.evaluate("scrollY") == 0 and page.locator(".grade-details[open]").count() == 0  # the place is used once
+        page.locator(f"#details-{groups['weighted']} summary").click()
+        save_and_compare(lambda: page.locator('[data-choose="school"]').click())
+        assert saved(db)["1:期中測驗"][2] is None
+        page.locator("#notice").wait_for(state="hidden")
+        assert not errors
+        browser.close()
 
 
 def test_added_items_can_be_saved_changed_merged_and_removed(web):  # noqa: F811
