@@ -240,30 +240,30 @@ def test_theme_persistence_and_same_tab_navigation():
         page.wait_for_selector('#material-preview[open] img')
         page.keyboard.press("ArrowRight")
         assert page.locator('#preview-title').inner_text() == "Notes 1"
-        frame = page.locator(".preview-stage iframe")
+        frame = page.locator('.preview-stage iframe[src^="blob:"]')
         frame.wait_for()
+        assert "EmbedPDF" in page.locator("[data-preview-alternate]").inner_text()
         first_url = frame.get_attribute("src")
         assert first_url.startswith("blob:http://localhost/")
         page.locator("[data-preview-close]").click()
         page.locator('[data-material-action="preview"]').nth(1).click()
         assert frame.get_attribute("src") == first_url
         page.locator("[data-preview-alternate]").click()
-        viewer = page.locator(".pdf-viewer")
-        viewer.locator('canvas[aria-label="1 / 2"]').wait_for()
-        assert viewer.evaluate("el => el.scrollHeight > el.clientHeight")
-        viewer.evaluate("el => el.scrollTop = el.scrollHeight")
-        viewer.locator('canvas[aria-label="2 / 2"]').wait_for()
-        assert viewer.evaluate("el => el.scrollTop > 0")
+        assert "一般 PDF" in page.locator("[data-preview-alternate]").inner_text()
+        embedded = page.frame_locator('.preview-stage iframe[src$="pdf-viewer.html"]')
+        rendered = embedded.locator('embedpdf-container img[src^="blob:"]').first
+        rendered.wait_for(timeout=20000)
+        assert rendered.evaluate("el => el.decode().then(() => el.naturalWidth > 0)")
         assert len(pdf_requests) == 1
         page.locator("[data-preview-close]").click()
         page.locator('[data-material-action="preview"]').nth(1).click()
-        viewer.locator("canvas").first.wait_for()
+        rendered.wait_for(timeout=20000)
         assert len(pdf_requests) == 1
         page.locator("[data-preview-close]").click()
         page.locator('[data-material-action="preview"]').first.click()
         page.wait_for_selector('#material-preview[open] img')
         page.locator("[data-preview-next]").click()
-        viewer.locator("canvas").first.wait_for()
+        rendered.wait_for(timeout=20000)
         assert len(pdf_requests) == 1
         page.locator("[data-preview-alternate]").click()
         frame.wait_for()
@@ -314,7 +314,12 @@ def test_theme_persistence_and_same_tab_navigation():
         page.add_init_script("Object.defineProperty(navigator,'pdfViewerEnabled',{value:false})")
         page.goto("http://localhost/courses/demo/materials")
         page.locator('[data-material-action="preview"]').nth(1).click()
-        viewer.locator("canvas").first.wait_for()
+        viewer = page.locator(".pdf-viewer")
+        viewer.locator('canvas[aria-label="1 / 2"]').wait_for()
+        assert viewer.evaluate("el => el.scrollHeight > el.clientHeight")
+        viewer.evaluate("el => el.scrollTop = el.scrollHeight")
+        viewer.locator('canvas[aria-label="2 / 2"]').wait_for()
+        assert viewer.evaluate("el => el.scrollTop > 0")
         assert frame.count() == 0
         assert len(pdf_requests) == 2
         assert not errors
