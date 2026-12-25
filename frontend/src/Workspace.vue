@@ -17,7 +17,9 @@ const stats = all('.stats article').map((el, i) => ({
   color: ['primary', 'info', 'error', 'warning'][i]
 }))
 const buttons = all(tutorial ? 'button[data-tour]' : 'main button, main a.button, .settings-tabs a, .course-tabs a')
-  .filter(el => !el.matches('.icon, a[target="_blank"]') && !el.closest('.source-content'))
+  // The confirmation checkbox owns this button's disabled state. UButton would
+  // keep its initial disabled prop and swallow clicks even after the DOM enables it.
+  .filter(el => !el.matches('.icon, a[target="_blank"], #confirm-delete-account') && !el.closest('.source-content'))
   .map(el => {
     const tab = el.closest('.settings-tabs, .course-tabs')
     const plain = el.matches('.link, [data-choice]')

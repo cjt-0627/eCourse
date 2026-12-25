@@ -2,6 +2,7 @@ const pdfAssetBase = new URL("ui/pdf/", document.currentScript.src).href;
 const csrf = document.body.dataset.csrf || "";
 const locale = document.body.dataset.locale || "zh-Hant";
 const englishMessages = {
+  "切換至 EmbedPDF": "Switch to EmbedPDF", "切換至一般 PDF": "Switch to standard PDF",
   "操作處理中，請稍候。": "An operation is already in progress. Please wait.",
   "重新嘗試": "Try again", "校方登入驗證碼": "School verification code", "驗證碼": "Verification code",
   "提交驗證碼": "Submit code", "換一張": "New image", "答案已送出，正在驗證…": "Answer sent. Verifying…",
@@ -395,9 +396,29 @@ document.addEventListener("click", async event => {
     const dialog = document.querySelector("#delete-account-dialog");
     const confirmBox = document.querySelector("#delete-account-confirm");
     const confirmButton = document.querySelector("#confirm-delete-account");
+    dialog.querySelector("#delete-account-error").hidden = true;
     if (confirmBox) confirmBox.checked = false;
     if (confirmButton) confirmButton.disabled = true;
     dialog?.showModal();
+    return;
+  }
+  if (action === "confirm-delete-account") {
+    const dialog = button.closest("dialog");
+    const box = dialog.querySelector("#delete-account-confirm");
+    const error = dialog.querySelector("#delete-account-error");
+    if (!dialog.open || !box.checked || box.disabled) return;
+    error.hidden = true;
+    box.disabled = button.disabled = true;
+    try {
+      const result = await api("/api/v1/auth/account", {method: "DELETE"});
+      if (!result?.deleted) throw new Error(tr("無法完成請求。"));
+      location.replace("/login");
+    } catch (reason) {
+      error.textContent = reason.message;
+      error.hidden = false;
+      box.disabled = false;
+      button.disabled = !box.checked;
+    }
     return;
   }
   button.disabled = true;
@@ -417,10 +438,6 @@ document.addEventListener("click", async event => {
     } else if (action === "course-selection") { await api(`/api/v1/courses/${encodeURIComponent(button.dataset.course)}/selection`, {method: "PUT", body: JSON.stringify({source_id: button.dataset.source, selection_state: button.dataset.state, expected_version: Number(button.dataset.version)})}); location.assign(`/courses/${encodeURIComponent(button.dataset.course)}`); }
     else if (action === "delete-event" && confirm("確定刪除這個手動事件？")) { await api(`/api/v1/manual-events/${encodeURIComponent(button.dataset.id)}`, {method: "DELETE"}); location.reload(); }
     else if (action === "disconnect" && confirm(`確定解除 ${button.dataset.platform} 連接？`)) { await api(`/api/v1/connections/${button.dataset.platform}`, {method: "DELETE"}); location.reload(); }
-    else if (action === "confirm-delete-account") {
-      await api("/api/v1/auth/account", {method: "DELETE"});
-      location.href = "/login";
-    }
   } catch (error) { notice(error.message, true); }
   finally { button.disabled = false; }
 });
@@ -1012,7 +1029,7 @@ function bindPage() {
       const alternate = preview.querySelector("[data-preview-alternate]");
       const cache = new Map();
       let cachedBytes = 0;
-      let useFallback = !navigator.pdfViewerEnabled;
+      let useEmbedPDF = false;
 
       // Keep only recent PDFs in this course view, never in persistent storage.
       function remember(url, blob) {
@@ -1050,21 +1067,33 @@ function bindPage() {
       }
 
       async function renderPdf(blob, signal) {
-        if (!useFallback) {
+        alternate.textContent = useEmbedPDF ? tr("切換至一般 PDF") : tr("切換至 EmbedPDF");
+        alternate.hidden = false;
+        if (useEmbedPDF || navigator.pdfViewerEnabled) {
           const frame = document.createElement("iframe");
           frame.title = title.textContent;
-          objectUrl = URL.createObjectURL(blob);
-          frame.src = objectUrl + "#view=FitH";
-          frame.addEventListener("error", () => {
-            if (!signal.aborted) alternate.click();
-          }, {once: true});
+          if (useEmbedPDF) {
+            frame.src = new URL("../../pdf-viewer.html", pdfAssetBase).href;
+            frame.addEventListener("load", () => {
+              frame.contentWindow?.postMessage({
+                pdf: blob, name: title.textContent.replace(/(\.pdf)?$/i, ".pdf"),
+                language: locale === "en" ? "en" : "zh-TW",
+                dark: document.documentElement.classList.contains("dark")
+              }, location.origin);
+            }, {once: true, signal});
+            window.addEventListener("message", event => {
+              if (event.origin === location.origin && event.source === frame.contentWindow &&
+                  event.data === "embedpdf-error") alternate.click();
+            }, {signal});
+          } else {
+            objectUrl = URL.createObjectURL(blob);
+            frame.src = objectUrl + "#view=FitH";
+          }
           content.replaceChildren(frame);
+          content.hidden = false;
           message.hidden = true;
-          content.hidden = alternate.hidden = false;
           return;
         }
-
-        alternate.hidden = !navigator.pdfViewerEnabled;
         // Browsers without an inline viewer still get one continuous document.
         const base = pdfAssetBase;
         const [pdfjs, data] = await Promise.all([import(base + "pdf.min.mjs"), blob.arrayBuffer()]);
@@ -1215,7 +1244,7 @@ function bindPage() {
       }, {signal: pageController.signal});
       preview.querySelector("[data-preview-close]").addEventListener("click", () => preview.close());
       alternate.addEventListener("click", () => {
-        useFallback = !useFallback;
+        useEmbedPDF = !useEmbedPDF;
         showPreview(current);
       });
       preview.addEventListener("close", () => {

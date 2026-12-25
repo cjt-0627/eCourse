@@ -370,7 +370,15 @@ def create_app(settings=None) -> FastAPI:
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Frame-Options"] = "DENY"
         # Pinned Nuxt UI cyan/slate palette. Only this generated style is allowed inline.
-        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'sha256-/k4p4mye6oiWCOwsrpgzBYxA0rDGnMW/2iIB/3LE9nc='; img-src 'self' data: blob:; frame-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'sha256-/k4p4mye6oiWCOwsrpgzBYxA0rDGnMW/2iIB/3LE9nc='; img-src 'self' data: blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        # Scope the PDFium and viewer style permissions to the local reader.
+        if request.url.path in {static_prefix + "/pdf-viewer.html", "/static/pdf-viewer.html"}:
+            response.headers["X-Frame-Options"] = "SAMEORIGIN"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+                "worker-src 'self' blob:; connect-src 'self' blob:; img-src 'self' data: blob:; "
+                "font-src 'self' data:; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
+            )
         if request.url.path.startswith(static_prefix + "/") and response.status_code == 200:
             response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
         elif request.url.path != "/health/live":

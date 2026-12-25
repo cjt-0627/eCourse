@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -44,10 +46,11 @@ def _login(client: TestClient, name: str, password: str) -> dict[str, str]:
     return {"Origin": ORIGIN, "X-CSRF-Token": csrf}
 
 
-def test_delete_account_removes_all_owner_data_and_preserves_other_owners(tmp_path):
+@pytest.mark.parametrize("demo", [False, True])
+def test_delete_account_removes_all_owner_data_and_preserves_other_owners(tmp_path, demo):
     data_dir, secret_dir, runtime_dir = tmp_path / "data", tmp_path / "secrets", tmp_path / "runtime"
     initialize_key(secret_dir, data_dir)
-    settings = Settings(data_dir, secret_dir, runtime_dir=runtime_dir, base_url=ORIGIN)
+    settings = Settings(data_dir, secret_dir, runtime_dir=runtime_dir, base_url=ORIGIN, demo=demo)
     db = Database(settings)
     db.initialize()
     service = Service(settings)
@@ -126,3 +129,68 @@ def test_delete_account_removes_all_owner_data_and_preserves_other_owners(tmp_pa
         assert len(session.scalars(select(CourseMaterial).where(CourseMaterial.owner_id == owner_b_id)).all()) == 1
         assert len(session.scalars(select(AuditEvent).where(AuditEvent.owner_id == owner_b_id)).all()) == 1
         assert len(session.scalars(select(SessionState)).all()) == 1
+
+
+def test_demo_delete_account_confirmation_in_browser():
+    """Exercise Nuxt button handling without connecting to any live account."""
+    from pathlib import Path
+    from urllib.parse import urlsplit
+
+    from jinja2 import Environment, FileSystemLoader
+    from playwright.sync_api import sync_playwright
+
+    web = Path(__file__).parents[1] / "src/ecourse/web"
+    if not (web / "static/ui/app.js").exists():
+        pytest.skip("Build frontend before browser tests")
+    templates = Environment(loader=FileSystemLoader(web / "templates"), autoescape=True)
+    templates.filters.update(taipei=str, exp_progress=lambda percent, done: 0)
+    html = templates.get_template("connections.html").render(
+        user={"id": 1, "login_name": "Student"}, data={}, locale="zh-Hant", demo=True,
+        title="Connections", active="connections", first_run={"tutorial_completed": True, "done": True},
+        t=lambda label: label, csrf_token="test",
+    )
+    requests = []
+
+    def serve(route):
+        path = urlsplit(route.request.url).path
+        if path.startswith("/static/"):
+            return route.fulfill(path=web / path[1:])
+        if path == "/settings/connections":
+            return route.fulfill(content_type="text/html", body=html)
+        if path == "/api/v1/auth/account":
+            requests.append(route.request.method)
+            if len(requests) == 1:
+                return route.fulfill(status=429, json={"message": "Retry later"})
+            return route.fulfill(json={"data": {"deleted": True}})
+        if path == "/login":
+            return route.fulfill(content_type="text/html", body="Login")
+        return route.fulfill(json={"data": {}})
+
+    with sync_playwright() as driver:
+        if not Path(driver.chromium.executable_path).exists():
+            pytest.skip("Install Playwright Chromium for browser tests")
+        browser = driver.chromium.launch(channel="chromium")
+        page = browser.new_page()
+        page.set_default_timeout(4000)
+        page.route("**/*", serve)
+        page.goto(ORIGIN + "/settings/connections")
+        page.wait_for_selector("html.workspace-ready")
+        open_dialog = page.locator('[data-action="open-delete-account"]')
+        confirm = page.locator("#confirm-delete-account")
+        checkbox = page.locator("#delete-account-confirm")
+        open_dialog.click()
+        assert confirm.is_disabled()
+        checkbox.check()
+        assert confirm.is_enabled()
+        page.locator("#delete-account-dialog [data-close]").first.click()
+        open_dialog.click()
+        assert confirm.is_disabled() and not checkbox.is_checked()
+        assert requests == []
+        checkbox.check()
+        with page.expect_request("**/api/v1/auth/account"):
+            confirm.click()
+        page.locator("#delete-account-dialog [role=alert]").filter(has_text="Retry later").wait_for()
+        confirm.click()
+        page.wait_for_url(ORIGIN + "/login")
+        assert requests == ["DELETE", "DELETE"]
+        browser.close()

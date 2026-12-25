@@ -13,6 +13,12 @@ export default function themeAssets() {
     enforce: 'post',
     generateBundle(_, bundle) {
       // The preview and worker load on demand, without sending materials to a CDN.
+      const embedDir = dirname(require.resolve('@embedpdf/snippet'))
+      for (const file of readdirSync(embedDir)) {
+        if (file.endsWith('.js') || file === 'pdfium.wasm') {
+          this.emitFile({ type: 'asset', fileName: 'embedpdf/' + file, source: readFileSync(join(embedDir, file)) })
+        }
+      }
       const pdfDir = dirname(require.resolve('pdfjs-dist/package.json'))
       const emitPdf = (fileName, source = fileName) => this.emitFile({
         type: 'asset', fileName: 'pdf/' + fileName, source: readFileSync(join(pdfDir, source))
