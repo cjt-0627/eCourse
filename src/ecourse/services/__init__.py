@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 
 from ecourse.db import Database
 from ecourse.db import models as m
-from ecourse.grades import GRADE_SCOPE, build_rows, clean_grade, item_key, same_grade, split_weight, summarize
+from ecourse.grades import GRADE_SCOPE, build_rows, clean_grade, item_key, repeated_coursework, same_grade, split_weight, summarize
 from ecourse.platforms import is_platform_tutorial
 from ecourse.vault import Vault
 
@@ -540,7 +540,11 @@ class Service:
             for material, connection in materials
         ]
         course["items"] = items
-        course["grades"] = [item for item in all_items if item.get("grade_text") or item.get("grading_status_text")]
+        repeated = repeated_coursework(all_items)  # 跟成績頁重複的作業和測驗的編號
+        course["grades"] = []  # 「成績」分頁要列出的項目
+        for item in all_items:
+            if item["id"] not in repeated and (item.get("grade_text") or item.get("grading_status_text")):
+                course["grades"].append(item)
         course["announcements"] = [
             {**_dict(row, exclude=("owner_id", "source_course_id")), "platform": connection.platform}
             for row, connection in announcements

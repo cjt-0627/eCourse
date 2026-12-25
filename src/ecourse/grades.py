@@ -98,6 +98,49 @@ def page_position(remote_id: str) -> int:
     return 10_000  # 作業和測驗的成績沒有欄位順序，排在最後面
 
 
+def repeated_coursework(items: list[dict]) -> set[str]:
+    """找出跟成績頁重複的作業和測驗，回傳它們的編號。
+
+    名稱相同就是重複。同一個測驗在兩邊的名稱也可能不同（一邊中文、一邊英文），所以分數和比重都一樣的也算。
+    成績頁的每一欄只能配對一次，剛好同分又同比重的另一個測驗才不會一起被藏起來。
+    """
+    gradebook = []  # 成績頁上的項目
+    coursework = []  # 作業和測驗
+    for item in items:
+        if item.get("kind") != "grade":
+            coursework.append(item)
+        elif item.get("grade_text"):
+            gradebook.append(item)
+
+    coursework_names = set()  # 作業和測驗的名稱
+    for item in coursework:
+        coursework_names.add(item_key(split_weight(str(item.get("title") or ""))[0]))
+    gradebook_names = set()  # 成績頁上的名稱
+    unmatched = []  # 成績頁上還沒配對的（分數, 比重）；名稱已經對得上的不用再比
+    for item in gradebook:
+        name, weight = split_weight(str(item.get("title") or ""))
+        gradebook_names.add(item_key(name))
+        if item_key(name) not in coursework_names:
+            unmatched.append((item["grade_text"], weight))
+
+    repeated = set()  # 重複的作業和測驗的編號
+    for item in coursework:
+        name, weight = split_weight(str(item.get("title") or ""))
+        if item_key(name) in gradebook_names:
+            repeated.add(item["id"])
+            continue
+        if weight is None:
+            weight = item.get("grade_weight")  # 作業頁、測驗頁上寫的「成績比重」
+        if not weight or not item.get("grade_text"):
+            continue  # 沒有比重或比重是 0 時，只剩分數可以比，不夠確定是同一項
+        for position, (grade_text, page_weight) in enumerate(unmatched):
+            if page_weight == weight and same_grade(grade_text, item["grade_text"]):
+                repeated.add(item["id"])
+                del unmatched[position]
+                break
+    return repeated
+
+
 def make_row(key: str, item: dict, edit: dict) -> dict:
     """合併學校的資料和使用者自己改的內容，變成要顯示的一列。
 
@@ -143,7 +186,7 @@ def make_row(key: str, item: dict, edit: dict) -> dict:
 
 
 def build_rows(items: list[dict], edits: dict[str, dict] | None = None) -> list[dict]:
-    """把一門課的成績整理成要顯示的列，同名的作業成績不重複列出。
+    """把一門課的成績整理成要顯示的列，跟成績頁重複的作業和測驗不列出。
 
     edits 是使用者自己改過或新增的內容，格式是「項目代號 -> 內容」，依新增的先後排列。
     """
@@ -164,6 +207,7 @@ def build_rows(items: list[dict], edits: dict[str, dict] | None = None) -> list[
     gradebook.sort(key=lambda item: page_position(str(item.get("remote_item_id") or "")))
     coursework.sort(key=lambda item: str(item.get("due_at") or item.get("due_date") or "9999"))  # 照截止時間，沒有的排最後
 
+    repeated = repeated_coursework(items)  # 跟成績頁重複的作業和測驗的編號
     rows = []  # 最後要顯示的列
     seen = {}  # 名稱 -> 到目前為止出現幾次，用來避免重複，也用來分辨同名的兩欄
     used = set()  # 已經列出來的項目代號
@@ -173,6 +217,9 @@ def build_rows(items: list[dict], edits: dict[str, dict] | None = None) -> list[
         if item.get("kind") != "grade":
             # 成績頁自己有兩欄同名時都要保留，那是老師真的開了兩欄；作業跟前面同名就不重複列。
             if first_key in seen:
+                continue
+            # 名稱不同但其實是同一項，也不重複列；使用者改過的那一項要留著，不然改的內容會不見。
+            if item.get("id") in repeated and first_key not in edits:
                 continue
             # 成績頁有比重就以它為準。同一份作業在兩邊的名稱常常不一樣，兩邊的比重都用會重複計分。
             if gradebook_has_weight:
