@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>使用者管理 · eCourse Demo</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.55 system-ui,sans-serif;color:#192c31;background:#e4ecf6;margin:0}main{width:min(1120px,93%);margin:4vh auto}
+header,section,form,.actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:clamp(24px,4vw,34px);margin:6px 0}small,p{color:#51636a}b{color:#0e7490}section,article{background:white;padding:20px;border:1px solid #dee7e7;border-radius:16px;margin:16px 0}
+section strong{font-size:25px;padding-right:6px}article{display:grid;grid-template-columns:1fr 1fr 1fr auto;align-items:center;gap:16px}
+span,small{display:block}a,button,summary,input{font:inherit;padding:8px 12px;border:1px solid #ccdada;border-radius:9px;color:inherit;background:white;text-decoration:none;cursor:pointer}input{max-width:130px;cursor:text}summary,details button{color:#ae2727}details[open] {grid-column:1/-1}
+details[open] summary{border:none;padding:0}button:hover,summary:hover,a:hover{background:#ecfeff}.actions{justify-content:flex-end}
+@media(max-width:850px){article{grid-template-columns:1fr 1fr}.actions{justify-content:start;grid-column:1/-1}}
+</style></head><body><main>
+<header><div><b>eCourse　/　Demo 管理</b><h1>使用者管理</h1><small>台北時間 {{ now }} 更新 · 僅手動同步</small></div><form method="post" action="/admin/logout"><a href="/admin">重新整理</a><input type="hidden" name="token" value="{{ csrf }}"><button>登出 {{ current }}</button></form></header>
+<details {% if invitation %}open{% endif %}><summary style="color:inherit">管理員帳號 · {{ accounts|length }}</summary>
+{% if invitation %}<p>請私下交給受邀者。一次有效，30 分鐘後失效。</p><code style="overflow-wrap:anywhere">{{ invitation }}</code>{% endif %}
+<section>{% for name in accounts %}<form method="post" action="/admin/accounts/remove"><strong>{{ name }}</strong>{% if name != current %}<input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="name" value="{{ name }}"><button>撤銷管理權限</button>{% endif %}</form>{% endfor %}</section>
+<form method="post" action="/admin/accounts/invite"><input type="hidden" name="token" value="{{ csrf }}"><input name="name" required placeholder="新管理員名稱" pattern="[a-zA-Z0-9_.\-]{1,40}"><button>建立 Passkey 邀請</button></form></details>
+<section><div><strong>{{ users|length }}</strong> 帳號紀錄</div><div><strong>{{ active }}</strong> 有效登入帳號</div><small>最近活動指上次存取網站的時間</small></section>
+{% set states={'connected':'已連接','not_connected':'未連接','waiting_user':'等待驗證','running':'同步中','queued':'排隊中','succeeded':'同步完成','failed':'失敗','partial':'部分完成','cancelled':'已取消'} %}
+{% for u in users %}
+<article>
+<div><strong>{{ u.hint }}</strong><small>編號 {{ u.id[:8] }} · {{ u.sessions }} 個有效登入</small><small>建立於 {{ u.created|local_time }}</small></div>
+<div>最近活動 {{ u.last|local_time }}<small>{{ u.courses }} 門課程 · {{ states.get(u.job,u.job or '尚未同步') }}</small></div>
+<div>{% for name,state,error in u.platforms %}<span>{{ name }} · {{ states.get(state,state) }} {{ error or '' }}</span>{% endfor %}</div>
+<div class="actions"><form method="post" action="/admin/users/{{ u.id }}/logout"><input type="hidden" name="token" value="{{ csrf }}"><button>全部登出</button></form>
+<details><summary>刪除帳號</summary><p>將永久刪除這個 Demo 帳號與課程資料。輸入編號 {{ u.id[:8] }} 確認。</p>
+<form method="post" action="/admin/users/{{ u.id }}/delete"><input type="hidden" name="token" value="{{ csrf }}"><input name="confirm" required autocomplete="off" aria-label="確認編號"><button>永久刪除</button></form></details></div>
+</article>
+{% else %}<section>還沒有人登入，首次登入後可在這裡查看使用狀況。</section>{% endfor %}
+</main></body></html>

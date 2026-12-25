@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from ecourse.db import Database
 from ecourse.db import models as m
 from ecourse.grades import GRADE_SCOPE, build_rows, clean_grade, item_key, same_grade, split_weight, summarize
-from ecourse.platforms import is_platform_tutorial, managed_platform_url
+from ecourse.platforms import is_platform_tutorial
 from ecourse.vault import Vault
 
 
@@ -423,56 +423,6 @@ class Service:
             session.add(attempt); session.flush()
             session.add(m.SyncJob(owner_id=owner_id, connection_id=connection.id, generation=connection.generation, preferences_version=connection.preferences_version, scheduled_at=self.clock()))
             return {"attempt_id": attempt.id, "connection": self._connection(connection)}
-
-    async def open_platform(self, owner_id: str, platform: str, target_url: str | None = None) -> dict:
-        try:
-            target_url = managed_platform_url(platform, target_url)
-        except ValueError as exc:
-            raise ValidationError(str(exc)) from exc
-        with self.db.session() as session:
-            connection = session.scalar(select(m.PlatformConnection).where(
-                m.PlatformConnection.owner_id == owner_id,
-                m.PlatformConnection.platform == platform,
-            ))
-            if not connection or not connection.credential_id or connection.auth_state == "not_connected":
-                raise ConflictError("平台尚未連接。")
-        client = self._ipc_client()
-        if client is None:
-            raise ServiceUnavailableError("背景 worker 無法連線。")
-        try:
-            return await client.open_platform(owner_id, platform, target_url)
-        except Exception as exc:
-            self._raise_ipc(exc)
-
-    async def prepare_platform_handoff(self, owner_id: str, platform: str, target_url: str | None = None) -> dict:
-        try:
-            target_url = managed_platform_url(platform, target_url)
-        except ValueError as exc:
-            raise ValidationError(str(exc)) from exc
-        with self.db.session() as session:
-            connection = session.scalar(select(m.PlatformConnection).where(
-                m.PlatformConnection.owner_id == owner_id,
-                m.PlatformConnection.platform == platform,
-            ))
-            if not connection or not connection.credential_id or connection.auth_state == "not_connected":
-                raise ConflictError("平台尚未連接。")
-        client = self._ipc_client()
-        if client is None:
-            raise ServiceUnavailableError("背景 worker 無法連線。")
-        try:
-            return await client.prepare_platform_handoff(owner_id, platform, target_url)
-        except Exception as exc:
-            self._raise_ipc(exc)
-
-    async def export_platform_cookies(self, owner_id: str, platform: str) -> list[dict]:
-        client = self._ipc_client()
-        if client is None:
-            raise ServiceUnavailableError("背景 worker 無法連線。")
-        try:
-            result = await client.export_platform_cookies(owner_id, platform)
-            return result.get("cookies", [])
-        except Exception as exc:
-            self._raise_ipc(exc)
 
     async def refresh_challenge(self, owner_id: str, attempt_id: str) -> dict:
         attempt = self.get_login_attempt(owner_id, attempt_id)

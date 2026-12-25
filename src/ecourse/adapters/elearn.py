@@ -12,7 +12,7 @@ from bs4 import BeautifulSoup
 from playwright.async_api import Browser, Error as PlaywrightError, Page, TimeoutError as PlaywrightTimeoutError
 
 from ecourse.parsing.dates import is_current_nthu_course_code, parse_nthu_date
-from ecourse.parsing.html import labeled_grade, parse_course_content, parse_courses, parse_elearn_gradebook, parse_moodle_forum_pages
+from ecourse.parsing.html import labeled_grade, normalize_course_code, parse_course_content, parse_courses, parse_elearn_gradebook, parse_moodle_forum_pages
 
 from .base import AdapterStatus, CaptchaSolver, CourseItem, FetchResult, ItemDetail, SessionVerification
 from .elearn_http import ElearnHttp, NeedsBrowser, SessionExpired, UnexpectedStatus, UpstreamTimeout
@@ -248,11 +248,16 @@ class ElearnAdapter(NthuSsoMixin):
                 return FetchResult((), (), False, (verification.error_code or verification.status.value,))
             try:
                 await page.wait_for_function(
-                    """() => {
-                        if (document.querySelector("a[href*='/course/view.php?id=']")) return true;
+                    r"""() => {
+                        if ([...document.querySelectorAll("a[href*='/course/view.php?']")].some(link => {
+                            const title = link.textContent.trim() || link.title || link.getAttribute('aria-label') || '';
+                            return !link.closest('.overlaylist, nav, [role=navigation]') && title && title.replace(/\s+/g, '') !== '操作教學影片'
+                                && /^[0-9]+$/.test(new URL(link.href).searchParams.get('id') || '');
+                        })) return true;
                         const known = ['no courses', 'you are not enrolled in any courses', '沒有課程', '無課程', '尚未選修任何課程'];
                         return [...document.querySelectorAll("[data-region='empty-message'], [data-region='courses-view'] .alert-info, .block_myoverview .alert-info")]
-                            .some(node => known.includes((node.textContent || '').trim().toLowerCase().replace(/\\s+/g, ' ')));
+                            .some(node => !node.closest('[hidden], .d-none, [aria-hidden=true]')
+                                && known.includes((node.textContent || '').trim().toLowerCase().replace(/\s+/g, ' ')));
                     }""",
                     timeout=self.timeout_ms,
                 )
@@ -266,39 +271,32 @@ class ElearnAdapter(NthuSsoMixin):
                     return FetchResult((), (), False, ("parser_changed",))
             if await _catalog_has_more(page):
                 return FetchResult(courses, ("course_catalog_page",), False, ("course_catalog_pagination_not_expanded",))
-            meta_semaphore = asyncio.Semaphore(4)
+            detail_semaphore = asyncio.Semaphore(4)
 
-            async def _enrich_meta(course):
-                if "[元課程]" not in course.title or not _is_truncated_title(course.title):
+            async def _enrich_course(course):
+                if not _needs_course_details(course):
                     return course
-                async with meta_semaphore:
+                async with detail_semaphore:
                     detail_page = await context.new_page()
                     detail_page.set_default_timeout(self.timeout_ms)
                     try:
-                        await self._goto(detail_page, course.url)
+                        await self._goto(detail_page, f"https://elearn.nthu.edu.tw/course/view.php?id={course.remote_id}")
                         headings = detail_page.locator(
                             "[data-region='page-context-header'] h1, .page-header-headings h1, "
                             "#page-header h1, main h1"
                         )
                         candidates = [await headings.nth(index).inner_text() for index in range(await headings.count())]
                         candidates.append(await detail_page.title())
-                        complete_title = next(
-                            (
-                                cleaned for candidate in candidates
-                                if (cleaned := _clean_elearn_meta_course_title(candidate))
-                                and not _is_truncated_title(cleaned)
-                            ),
-                            None,
-                        )
-                        return replace(course, title=complete_title) if complete_title else course
+                        return _complete_course_details(course, candidates)
                     except (PlaywrightError, ValueError):
                         return course
                     finally:
                         await detail_page.close()
 
-            courses = tuple(await asyncio.gather(*(_enrich_meta(course) for course in courses)))
+            courses = tuple(await asyncio.gather(*(_enrich_course(course) for course in courses)))
+            unresolved = any(not re.match(r"^\d{5}[A-Z]", course.course_code or "") for course in courses)
             courses = tuple(course for course in courses if is_current_nthu_course_code(course.course_code))
-            return FetchResult(courses, ("course_catalog",), True)
+            return FetchResult(courses, ("course_catalog",), not unresolved, ("elearn_course_code_incomplete",) if unresolved else ())
         except PlaywrightTimeoutError:
             return FetchResult((), (), False, ("upstream_timeout",))
         except ValueError:
@@ -573,12 +571,16 @@ class ElearnAdapter(NthuSsoMixin):
         if not courses:
             from bs4 import BeautifulSoup
             soup = BeautifulSoup(html, "html.parser")
-            if not soup.select_one("a[href*='/course/view.php?id=']"):
-                known = {"no courses", "you are not enrolled in any courses", "沒有課程", "無課程", "尚未選修任何課程"}
-                for node in soup.select("[data-region='empty-message'], [data-region='courses-view'] .alert-info, .block_myoverview .alert-info"):
-                    if " ".join(node.get_text().split()).casefold() in known:
-                        return FetchResult((), ("course_catalog",), True)
-                raise NeedsBrowser
+            for node in soup.select("[data-region='empty-message'], [data-region='courses-view'] .alert-info, .block_myoverview .alert-info"):
+                if any(el.has_attr("hidden") or "d-none" in el.get("class", []) or el.get("aria-hidden") == "true"
+                       for el in (node, *node.parents)):
+                    continue
+                if _is_explicit_empty_catalog(node.get_text(" ", strip=True)):
+                    return FetchResult((), ("course_catalog",), True)
+            # Global help links can exist before Moodle renders the real catalog.
+            raise NeedsBrowser
+        if any(_needs_course_details(course) for course in courses):
+            raise NeedsBrowser
         courses = tuple(course for course in courses if is_current_nthu_course_code(course.course_code))
         return FetchResult(courses, ("course_catalog",), True)
 
@@ -768,6 +770,23 @@ def _course_forum_urls(html: str, base_url: str) -> list[str]:
             if url not in forum_urls:
                 forum_urls.append(url)
     return forum_urls
+
+
+def _needs_course_details(course) -> bool:
+    return not re.match(r"^\d{5}[A-Z]", course.course_code or "") or (
+        "[元課程]" in course.title and _is_truncated_title(course.title)
+    )
+
+
+def _complete_course_details(course, candidates):
+    # Extract the term-bearing code before stripping it from the display title.
+    code = next((code for text in candidates if (code := normalize_course_code(text))
+                 and re.match(r"^\d{5}[A-Z]", code)), course.course_code)
+    title = course.title
+    if _is_truncated_title(title):
+        title = next((clean for text in candidates if (clean := _clean_elearn_meta_course_title(text))
+                      and not _is_truncated_title(clean)), title)
+    return replace(course, course_code=code, title=title)
 
 
 def _is_truncated_title(title: str) -> bool:

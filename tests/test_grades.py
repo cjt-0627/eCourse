@@ -585,7 +585,8 @@ def test_grades_page_shows_every_course(web):  # noqa: F811
     for name, message in (("歷史", "老師還沒公布成績"), ("體育", "沒有開放這門課的成績頁"), ("化學", "這次沒有讀到成績頁"), ("物理", "還沒檢查過成績頁")):
         assert re.search(f"{name}</strong></a><small>[^<]*{message}", waiting)
     assert "停用課" not in page and "不該出現" not in page
-    assert "沒有寫滿分的成績，計算時當成滿分 100" in page and "比重加起來是 100%" in page
+    assert "沒有寫滿分的成績，計算時當成滿分 100" not in page
+    assert "比重加起來是 100%" in page
 
     assert re.search(r'<rect class="earned" x="0%" width="25%"', weighted) and re.search(r'<rect class="remaining" x="30%" width="70%"', weighted)
     for label in ("已拿到 25<", "已失去 5<", "還沒公布 70<"):

@@ -496,3 +496,86 @@ def test_parse_eeclass_score_page_extracts_published_scores():
         ("grade", "Lab1 (4%)", "100", "成績計算"),
         ("grade", "Midterm (15%)", "100", "成績計算"),
     ]
+
+
+def test_elearn_catalog_waits_for_enrollments_instead_of_help_links():
+    from unittest.mock import AsyncMock
+    from ecourse.adapters.elearn_http import NeedsBrowser
+
+    adapter = ElearnAdapter(None)
+    help_only = """<nav><a href="/course/view.php?id=12">課程</a></nav>
+        <a href="/course/view.php?id=abc">錯誤連結</a>
+        <div class="overlaylist"><a href="/course/view.php?id=99">指南</a></div>
+        <a href="/course/view.php?id=98">操作教學影片</a>
+        <div class="d-none"><span data-region="empty-message">No courses</span></div>"""
+    http = AsyncMock()
+    http.get_text.return_value = (help_only, adapter.courses_url)
+    with pytest.raises(NeedsBrowser):
+        asyncio.run(adapter._discover_courses_http(http))
+    http.get_text.return_value = (help_only + '<div data-region="empty-message">沒有課程</div>', adapter.courses_url)
+    empty = asyncio.run(adapter._discover_courses_http(http))
+    assert empty.complete and not empty.records
+
+
+def test_elearn_catalog_uses_full_course_code_from_later_card():
+    from ecourse.parsing.dates import current_nthu_terms
+    code = current_nthu_terms()[0] + "CS135500"
+    html = f"""<div><a href="/course/view.php?id=3">資料結構</a></div>
+        <article data-course-code="{code}"><a href="/course/view.php?id=3">資料結構</a></article>"""
+    courses = parse_courses(html, ElearnAdapter.courses_url, "elearn")
+    assert len(courses) == 1 and courses[0].course_code == code
+
+
+def test_elearn_meta_course_recovers_term_from_detail_before_filtering():
+    from unittest.mock import AsyncMock
+    from ecourse.adapters.elearn import _complete_course_details
+    from ecourse.adapters.elearn_http import NeedsBrowser
+    from ecourse.parsing.dates import current_nthu_terms, is_current_nthu_course_code
+
+    adapter = ElearnAdapter(None)
+    html = '<main><a href="/course/view.php?id=4">[元課程]普通物理…</a></main>'
+    http = AsyncMock()
+    http.get_text.return_value = (html, adapter.courses_url)
+    with pytest.raises(NeedsBrowser):
+        asyncio.run(adapter._discover_courses_http(http))
+    course, = parse_courses(html, adapter.courses_url, "elearn")
+    code = current_nthu_terms()[0] + "PHYS113301"
+    result = _complete_course_details(course, [f"{code}-07 [元課程]普通物理B"])
+    assert result.title == "[元課程]普通物理B"
+    assert result.course_code == code and is_current_nthu_course_code(result.course_code)
+
+
+def test_dynamic_elearn_catalog_ignores_navigation_and_marks_missing_codes_partial():
+    from unittest.mock import AsyncMock
+    from playwright.async_api import async_playwright
+    from ecourse.adapters.base import AdapterStatus, SessionVerification
+    from ecourse.parsing.dates import current_nthu_terms
+
+    async def check():
+        async with async_playwright() as driver:
+            if not Path(driver.chromium.executable_path).exists():
+                pytest.skip("Install Playwright Chromium for catalog tests")
+            browser = await driver.chromium.launch()
+            context = await browser.new_context()
+            adapter = ElearnAdapter(browser, use_http=False, timeout_ms=3000)
+            adapter._fetch_context = AsyncMock(return_value=context)
+            adapter._verify_page = AsyncMock(return_value=SessionVerification(AdapterStatus.CONNECTED))
+            code = current_nthu_terms()[0] + "PHYS113301"
+
+            async def respond(route):
+                if route.request.url == adapter.courses_url:
+                    html = """<nav><a href="/course/view.php?id=12">課程</a></nav>
+                    <div class="overlaylist"><a href="/course/view.php?id=99">指南</a></div>
+                    <main></main><script>setTimeout(() => document.querySelector("main").innerHTML =
+                    '<a href="/course/view.php?id=4">[元課程]物理…</a><a href="/course/view.php?id=5">未辨識</a>', 150)</script>"""
+                else:
+                    html = f"<main><h1>{code}-07 [元課程]物理學</h1></main>" if route.request.url.endswith("id=4") else "<main>無課號</main>"
+                await route.fulfill(content_type="text/html; charset=utf-8", body=html)
+
+            await context.route("**/*", respond)
+            result = await adapter.discover_courses({})
+            assert [(row.remote_id, row.course_code) for row in result.records] == [("4", code)]
+            assert not result.complete and "elearn_course_code_incomplete" in result.warnings
+            await browser.close()
+
+    asyncio.run(check())

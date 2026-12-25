@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import colors from 'tailwindcss/colors'
 import { primary, neutral, fonts } from './src/palette.js'
@@ -11,6 +12,18 @@ export default function themeAssets() {
     name: 'ecourse-theme-assets',
     enforce: 'post',
     generateBundle(_, bundle) {
+      // The preview and worker load on demand, without sending materials to a CDN.
+      const pdfDir = dirname(require.resolve('pdfjs-dist/package.json'))
+      const emitPdf = (fileName, source = fileName) => this.emitFile({
+        type: 'asset', fileName: 'pdf/' + fileName, source: readFileSync(join(pdfDir, source))
+      })
+      emitPdf('LICENSE')
+      for (const file of ['pdf.min.mjs', 'pdf.worker.min.mjs']) emitPdf(file, 'legacy/build/' + file)
+      for (const dir of ['cmaps', 'standard_fonts', 'wasm']) {
+        for (const file of readdirSync(join(pdfDir, dir))) {
+          if (dir !== 'wasm' || file.includes('nowasm') || file.startsWith('LICENSE')) emitPdf(dir + '/' + file)
+        }
+      }
       const css = bundle['app.css']
       const rules = []
       for (const [role, names] of Object.entries({ primary, neutral })) {

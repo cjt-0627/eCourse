@@ -6,7 +6,12 @@
 
 <section class="course-hero">
   <div><h2>{{ course_name(data.get('display_name'), data.get('course_code')) or t('未命名課程') }}</h2><p class="fine">{{ data.get('term') or t('學期未提供') }}</p></div>
+  <div class="actions">
+  {% for source in data.get('sources',[]) if source.get('selection_state') == 'selected' and source.get('external_url') %}
+  <a class="button secondary" href="{{ source.external_url }}" target="_blank" rel="noopener noreferrer">{{ t('前往原平台') }}</a>
+  {% endfor %}
   <a class="button secondary" href="/todos?course={{ data.get('id') }}">{{ t('只看這門課的待辦') }}</a>
+  </div>
 </section>
 
 
@@ -51,8 +56,49 @@
   {% endif %}
 </header>
 <p class="fine" data-download-result role="status" hidden></p>
-{% for material in materials_list %}<article class="row resource-row"{% if material.id in selectable.ids %} data-material-id="{{ material.get('id') }}"{% endif %}><div class="resource-main">{% if material.id in selectable.ids %}<input type="checkbox" class="material-checkbox" aria-label="{{ material.get('title') }}" tabindex="-1">{% endif %}<div><strong>{{ material.get('title') }}</strong><small>{{ material.get('section_title') or t('未分類') }} · {{ material.get('kind') or t('教材') }} · {{ 'eLearn' if material.get('platform') == 'elearn' else 'eeclass' }}</small></div></div>{% if material.get('external_url') %}<button class="secondary resource-open-btn" data-action="open-platform" data-platform="{{ material.get('platform') }}" data-target-url="{{ material.get('external_url') }}">{{ t('開啟／下載') }}</button>{% endif %}</article>{% else %}<div class="empty compact"><p>{{ t('目前沒有已同步的教材。') }}</p></div>{% endfor %}
+{% for material in materials_list %}
+<article class="row resource-row"{% if material.id in selectable.ids %} data-material-id="{{ material.get('id') }}" data-source-url="{{ material.get('external_url') }}"{% endif %}>
+  <div class="resource-main">
+    {% if material.id in selectable.ids %}<input type="checkbox" class="material-checkbox" aria-label="{{ material.get('title') }}" tabindex="-1">{% endif %}
+    <div>
+      <strong>{{ material.get('title') }}</strong>
+      <small>{{ material.get('section_title') or t('未分類') }} · {{ material.get('kind') or t('教材') }} · {{ 'eLearn' if material.get('platform') == 'elearn' else 'eeclass' }}</small>
+    </div>
+  </div>
+  {% if material.id in selectable.ids %}
+  <button type="button" class="secondary resource-open-btn" data-material-action="preview" aria-haspopup="dialog" aria-label="{{ t('預覽') }} {{ material.get('title') }}">{{ t('預覽') }}</button>
+  {% elif material.external_url %}
+  <a class="button secondary" href="{{ material.external_url }}" target="_blank" rel="noopener noreferrer">{{ t('前往原平台') }}</a>
+  {% endif %}
+</article>
+{% else %}<div class="empty compact"><p>{{ t('目前沒有已同步的教材。') }}</p></div>{% endfor %}
 </section>
+{% if selectable.ids %}
+<dialog id="material-preview" aria-labelledby="preview-title">
+  <header>
+    <h2 id="preview-title" aria-live="polite"></h2>
+    <button type="button" class="secondary" data-preview-download>{{ t('下載原檔') }}</button>
+    <button type="button" class="icon" data-preview-close aria-label="{{ t('關閉預覽') }}" autofocus>×</button>
+  </header>
+  <div class="preview-stage">
+    <div class="preview-message">
+      <p role="status"></p>
+      <button type="button" class="secondary" data-preview-retry hidden>{{ t('重試') }}</button>
+    </div>
+    <div class="preview-content" hidden></div>
+  </div>
+  <footer>
+    <div class="preview-navigation">
+      <button type="button" class="secondary" data-preview-prev aria-label="{{ t('上一份教材') }}" title="{{ t('上一份教材') }}">←</button>
+      <span data-preview-count></span>
+      <button type="button" class="secondary" data-preview-next aria-label="{{ t('下一份教材') }}" title="{{ t('下一份教材') }}">→</button>
+    </div>
+    <button type="button" class="secondary" data-preview-alternate hidden>{{ t('切換閱讀器') }}</button>
+    <a data-preview-source target="_blank" rel="noopener noreferrer">{{ t('前往原平台') }} ↗</a>
+  </footer>
+  <p class="preview-download-status" role="status" hidden></p>
+</dialog>
+{% endif %}
 {% endif %}
 
 {% if section == 'assignments' %}
@@ -68,7 +114,7 @@
 {% endif %}
 
 {% if section == 'announcements' %}
-<section class="panel course-section" id="announcements"><header><div><h2>{{ t('公告') }}</h2></div></header>{% for announcement in data.get('announcements',[]) %}<details class="announcement-card"><summary><span><strong>{{ announcement.get('title') }}</strong><small>{{ announcement.get('published_at')|taipei if announcement.get('published_at') else t('發布時間未提供') }}</small></span></summary><div class="announcement-body">{% if announcement.get('body_sanitized') %}<p class="preserve">{{ announcement.get('body_sanitized') }}</p>{% else %}<p class="muted">{{ t('全文尚未同步，請先按「更新課程」。') }}</p>{% endif %}<div class="actions"><a class="button secondary" href="/announcements/{{ announcement.get('id') }}?back=/courses/{{ data.get('id') }}/announcements">{{ t('單獨開啟公告') }}</a>{% if announcement.get('external_url') %}<button class="secondary" data-action="open-platform" data-platform="{{ announcement.get('platform') }}" data-target-url="{{ announcement.get('external_url') }}">{{ t('備用：開啟原平台') }}</button>{% endif %}</div></div></details>{% else %}<div class="empty compact"><p>{{ t('目前沒有已同步的公告。') }}</p></div>{% endfor %}</section>
+<section class="panel course-section" id="announcements"><header><div><h2>{{ t('公告') }}</h2></div></header>{% for announcement in data.get('announcements',[]) %}<details class="announcement-card"><summary><span><strong>{{ announcement.get('title') }}</strong><small>{{ announcement.get('published_at')|taipei if announcement.get('published_at') else t('發布時間未提供') }}</small></span></summary><div class="announcement-body">{% if announcement.get('body_sanitized') %}<p class="preserve">{{ announcement.get('body_sanitized') }}</p>{% else %}<p class="muted">{{ t('全文尚未同步，請先按「更新課程」。') }}</p>{% endif %}<div class="actions"><a class="button secondary" href="/announcements/{{ announcement.get('id') }}?back=/courses/{{ data.get('id') }}/announcements">{{ t('單獨開啟公告') }}</a>{% if announcement.get('external_url') %}<a class="button secondary" href="{{ announcement.get('external_url') }}" target="_blank" rel="noopener noreferrer">{{ t('前往原平台') }}</a>{% endif %}</div></div></details>{% else %}<div class="empty compact"><p>{{ t('目前沒有已同步的公告。') }}</p></div>{% endfor %}</section>
 {% endif %}
 
 

@@ -64,24 +64,6 @@ class WorkerIPCClient:
     async def refresh(self, owner_id, attempt_id, challenge_id):
         return await self.request("challenge.refresh", owner_id=owner_id, attempt_id=attempt_id, challenge_id=challenge_id)
 
-    async def open_platform(self, owner_id, platform, target_url):
-        return await self.request(
-            "platform.open", timeout=90, owner_id=owner_id,
-            platform=platform, target_url=target_url,
-        )
-
-    async def prepare_platform_handoff(self, owner_id, platform, target_url):
-        return await self.request(
-            "platform.prepare_handoff", timeout=45, owner_id=owner_id,
-            platform=platform, target_url=target_url,
-        )
-
-    async def export_platform_cookies(self, owner_id, platform):
-        return await self.request(
-            "platform.export_cookies", timeout=10,
-            owner_id=owner_id, platform=platform,
-        )
-
 
 class WorkerIPCServer:
     def __init__(self, socket_path: Path, token: str, handler):
@@ -108,7 +90,6 @@ class WorkerIPCServer:
             action = request.pop("action", "")
             if action not in {
                 "challenge.get", "challenge.answer", "challenge.refresh",
-                "platform.open", "platform.prepare_handoff", "platform.export_cookies",
             }:
                 raise IPCError("invalid_action", "不支援的 IPC 操作。")
             response = await self.handler(action, request)

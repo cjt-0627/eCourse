@@ -1,3 +1,4 @@
+const pdfAssetBase = new URL("ui/pdf/", document.currentScript.src).href;
 const csrf = document.body.dataset.csrf || "";
 const locale = document.body.dataset.locale || "zh-Hant";
 const englishMessages = {
@@ -13,6 +14,12 @@ const englishMessages = {
   "新增手動事件": "Add manual event", "編輯手動事件": "Edit manual event",
   "帳密已更新，正在重新連接平台。": "Credentials updated. Reconnecting platforms.",
   "全選": "Select all", "取消全選": "Deselect all", "下載已選教材": "Download selected",
+  "正在載入預覽…": "Loading preview…",
+  "這份教材無法直接預覽。請下載原檔或前往原平台。": "No preview is available. Download the original or open the course platform.",
+  "預覽載入失敗，請重試。": "Could not load the preview. Please try again.",
+  "平台連線已過期，請到連接設定重新登入。": "Your platform session expired. Sign in again in Connection settings.",
+  "找不到教材，請更新課程。": "Material not found. Refresh the course.",
+  "下載失敗，請稍後再試。": "Download failed. Please try again.",
   "準備下載教材…": "Preparing materials…",
   "教材下載逾時，請稍後再試。": "Material download timed out. Please try again.",
   "請填新項目的名稱。": "Enter a name for the new item.",
@@ -152,64 +159,6 @@ function renderChallenge(attemptId, platform) {
   box.append(image, form);
 }
 
-// Older extensions only reply to open requests. A missing pong must not block them.
-function checkExtension(status, signal) {
-  const requestId = crypto.randomUUID();
-  const en = locale === "en";
-  status.textContent = en ? "Checking eCourse extension…" : "正在檢查 eCourse 擴充功能…";
-  const timer = setTimeout(() => {
-    status.textContent = en ? "No diagnostic reply. Check site access and extension version (0.1.12 or newer)."
-      : "未收到偵測回覆。請確認擴充功能為 0.1.12 以上，並允許存取此網站。";
-  }, 3000);
-  signal.addEventListener("abort", () => clearTimeout(timer), {once: true});
-  function receive(event) {
-    if (event.source !== window || event.origin !== location.origin ||
-        event.data?.type !== "ecourse-extension-pong" || event.data.requestId !== requestId) return;
-    clearTimeout(timer);
-    window.removeEventListener("message", receive);
-    const version = event.data.version;
-    status.textContent = version
-      ? (en ? "eCourse extension connected · " : "已連接 eCourse 擴充功能 · ") + version
-      : (en ? "Extension loaded but its background service is unavailable." : "擴充功能已載入，但背景服務無回應。");
-  }
-  window.addEventListener("message", receive, {signal});
-  window.postMessage({type: "ecourse-extension-ping", requestId}, location.origin);
-}
-
-function sendExtensionHandoff(handoffToken) {
-  return new Promise((resolve, reject) => {
-    const requestId = crypto.randomUUID();
-    const timeout = setTimeout(() => {
-      window.removeEventListener("message", receive);
-      reject(new Error(locale === "en" ? "Opening the platform timed out. Check the extension in Settings → Connections."
-        : "開啟平台逾時。請到「設定 → 連接」查看擴充功能狀態。"));
-    }, 20000);
-    function receive(event) {
-      if (event.source !== window || event.origin !== location.origin) return;
-      if (event.data?.type !== "ecourse-extension-result" || event.data?.requestId !== requestId) return;
-      clearTimeout(timeout);
-      window.removeEventListener("message", receive);
-      if (event.data.ok) resolve(event.data);
-      else reject(new Error(event.data.message || "扩充功能无法开启平台。"));
-    }
-    window.addEventListener("message", receive);
-    window.postMessage({type: "ecourse-extension-open", requestId, handoffToken}, location.origin);
-  });
-}
-
-async function openManagedPlatform(platform, targetUrl = null) {
-  const body = targetUrl ? {target_url: targetUrl} : {};
-  const result = await api(`/api/v1/connections/${encodeURIComponent(platform)}/extension-handoff`, {method: "POST", body: JSON.stringify(body)});
-  if (result.status === "reauthentication_required") {
-    try { sessionStorage.setItem("ecourse_open_after_login", JSON.stringify({platform, targetUrl})); } catch {}
-    notice("平台登入已失效，正在自動重新登入；完成後會開啟專用瀏覽器。");
-    await beginAttempt(result.attempt_id, platform);
-    return;
-  }
-  await sendExtensionHandoff(result.handoff_token);
-  notice(`已在目前的 Brave 視窗開啟 ${platform === "elearn" ? "eLearn" : "eeclass"} 分頁。`);
-}
-
 async function beginAttempt(attemptId, platform) {
   const token = Symbol(platform);
   attemptTokens.set(platform, token);
@@ -237,14 +186,6 @@ async function watchAttempt(attemptId, platform, token) {
         return;
       }
       if (["connected", "succeeded", "complete"].includes(attempt.state)) {
-        try {
-          const pending = JSON.parse(sessionStorage.getItem("ecourse_open_after_login") || "null");
-          if (pending?.platform === platform) {
-            sessionStorage.removeItem("ecourse_open_after_login");
-            await openManagedPlatform(platform, pending.targetUrl);
-            return;
-          }
-        } catch { sessionStorage.removeItem("ecourse_open_after_login"); }
         saveFlash(tr("登入完成，資料同步已繼續。"));
         location.reload();
         return;
@@ -463,7 +404,6 @@ document.addEventListener("click", async event => {
   try {
     if (action === "logout") { await api("/api/v1/auth/logout", {method: "POST", body: "{}"}); location.href = "/login"; }
     else if (action === "sync") await watchSync(await api("/api/v1/sync", {method: "POST", body: "{}"}));
-    else if (action === "open-platform") await openManagedPlatform(button.dataset.platform, button.dataset.targetUrl || null);
     else if (action === "connect" || action === "retry-connect") {
       const platform = button.dataset.platform;
       const result = action === "connect" ? await api(`/api/v1/connections/${platform}/connect`, {method: "POST", body: JSON.stringify({credential_id: button.dataset.credential})}) : await api(`/api/v1/connections/${platform}/retry`, {method: "POST", body: "{}"});
@@ -506,8 +446,6 @@ function bindPage() {
     if (confirmDeleteAccountButton) confirmDeleteAccountButton.disabled = !deleteAccountConfirm.checked;
   });
 
-  const extensionStatus = document.querySelector("[data-extension-status]");
-  if (extensionStatus) checkExtension(extensionStatus, pageController.signal);
   const credentials = document.querySelector("#credentials-form");
   credentials?.addEventListener("submit", event => {
     event.preventDefault();
@@ -1030,6 +968,277 @@ function bindPage() {
         syncSelectionUI();
       }
     });
+
+    async function downloadMaterials(materialIds, onProgress) {
+      onProgress(tr("準備下載教材…"));
+      let job = await api(`/api/v1/courses/${encodeURIComponent(courseId)}/materials/download`, {
+        method: "POST",
+        body: JSON.stringify({material_ids: materialIds}),
+      });
+      for (let attempt = 0; attempt < 360; attempt += 1) {
+        if (job.status === "succeeded" || job.status === "failed") break;
+        const progressText = formatProgress(job.completed || 0, job.total || materialIds.length);
+        onProgress(progressText);
+        await delay(500);
+        job = await api(`/api/v1/downloads/${encodeURIComponent(job.id)}`);
+      }
+      if (job.status === "succeeded" && job.download_url) {
+        const link = document.createElement("a");
+        link.href = job.download_url;
+        link.download = job.filename || "";
+        link.hidden = true;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        return formatSuccess(job.downloaded_count || 0, (job.skipped || []).length);
+      }
+      if (job.status === "failed") throw new Error(job.error_message || tr("下載失敗，請稍後再試。"));
+      throw new Error(tr("教材下載逾時，請稍後再試。"));
+    }
+
+    const preview = document.querySelector("#material-preview");
+    if (preview) {
+      const title = preview.querySelector("#preview-title");
+      const previous = preview.querySelector("[data-preview-prev]");
+      const next = preview.querySelector("[data-preview-next]");
+      const retry = preview.querySelector("[data-preview-retry]");
+      const content = preview.querySelector(".preview-content");
+      const message = preview.querySelector(".preview-message");
+      const original = preview.querySelector("[data-preview-download]");
+      const downloadStatus = preview.querySelector(".preview-download-status");
+      let current = 0;
+      let request;
+      let objectUrl;
+      const alternate = preview.querySelector("[data-preview-alternate]");
+      const cache = new Map();
+      let cachedBytes = 0;
+      let useFallback = !navigator.pdfViewerEnabled;
+
+      // Keep only recent PDFs in this course view, never in persistent storage.
+      function remember(url, blob) {
+        if (cache.has(url)) {
+          cachedBytes -= cache.get(url).size;
+          cache.delete(url);
+        }
+        cache.set(url, blob);
+        cachedBytes += blob.size;
+        while (cache.size > 3 || cachedBytes > 100 * 1024 * 1024) {
+          const oldest = cache.keys().next().value;
+          cachedBytes -= cache.get(oldest).size;
+          cache.delete(oldest);
+        }
+      }
+
+      function clearPreview() {
+        request?.abort();
+        alternate.hidden = true;
+        content.replaceChildren();
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        objectUrl = null;
+      }
+
+      pageController.signal.addEventListener("abort", () => {
+        clearPreview();
+        cache.clear();
+      }, {once: true});
+
+      function showMessage(text, retryable = false) {
+        content.hidden = true;
+        message.hidden = false;
+        message.querySelector("p").textContent = tr(text);
+        retry.hidden = !retryable;
+      }
+
+      async function renderPdf(blob, signal) {
+        if (!useFallback) {
+          const frame = document.createElement("iframe");
+          frame.title = title.textContent;
+          objectUrl = URL.createObjectURL(blob);
+          frame.src = objectUrl + "#view=FitH";
+          frame.addEventListener("error", () => {
+            if (!signal.aborted) alternate.click();
+          }, {once: true});
+          content.replaceChildren(frame);
+          message.hidden = true;
+          content.hidden = alternate.hidden = false;
+          return;
+        }
+
+        alternate.hidden = !navigator.pdfViewerEnabled;
+        // Browsers without an inline viewer still get one continuous document.
+        const base = pdfAssetBase;
+        const [pdfjs, data] = await Promise.all([import(base + "pdf.min.mjs"), blob.arrayBuffer()]);
+        if (signal.aborted) return;
+        pdfjs.GlobalWorkerOptions.workerSrc = base + "pdf.worker.min.mjs";
+        const task = pdfjs.getDocument({
+          data, useWasm: false, wasmUrl: base + "wasm/", cMapUrl: base + "cmaps/",
+          standardFontDataUrl: base + "standard_fonts/", cMapPacked: true,
+        });
+        const active = new Map();
+        let observer;
+        signal.addEventListener("abort", () => {
+          observer?.disconnect();
+          for (const job of active.values()) job.render?.cancel();
+          active.clear();
+          task.destroy().catch(() => {});
+        }, {once: true});
+        const pdf = await task.promise;
+        if (signal.aborted) return;
+        const first = await pdf.getPage(1);
+        if (signal.aborted) return;
+        const initial = first.getViewport({scale: 1});
+        const viewer = document.createElement("div");
+        viewer.className = "pdf-viewer";
+        viewer.tabIndex = 0;
+        viewer.setAttribute("aria-label", title.textContent);
+        content.replaceChildren(viewer);
+        message.hidden = true;
+        content.hidden = false;
+
+        async function draw(sheet) {
+          const job = {};
+          active.set(sheet, job);
+          try {
+            const page = await pdf.getPage(Number(sheet.dataset.page));
+            if (active.get(sheet) !== job) return;
+            const {width, height} = page.getViewport({scale: 1});
+            sheet.style.aspectRatio = width + " / " + height;
+            const scale = Math.min(4096 / width, 4096 / height, Math.sqrt(4000000 / width / height),
+              Math.max(1100, sheet.clientWidth * devicePixelRatio) / width);
+            const viewport = page.getViewport({scale});
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.ceil(viewport.width);
+            canvas.height = Math.ceil(viewport.height);
+            canvas.setAttribute("aria-label", sheet.dataset.page + " / " + pdf.numPages);
+            job.render = page.render({canvas, viewport});
+            await job.render.promise;
+            if (active.get(sheet) === job) sheet.replaceChildren(canvas);
+            page.cleanup();
+          } catch {
+            if (active.get(sheet) === job) showMessage("預覽載入失敗，請重試。", true);
+          }
+        }
+        // Render ahead of scrolling and release distant canvases on large PDFs.
+        observer = new IntersectionObserver(entries => {
+          if (signal.aborted) return;
+          for (const {target, isIntersecting} of entries) {
+            if (isIntersecting) {
+              if (!active.has(target)) draw(target);
+            } else {
+              active.get(target)?.render?.cancel();
+              active.delete(target);
+              target.replaceChildren();
+            }
+          }
+        }, {root: viewer, rootMargin: "100% 0px"});
+        for (let n = 1; n <= pdf.numPages; n++) {
+          const sheet = document.createElement("div");
+          sheet.dataset.page = n;
+          sheet.style.aspectRatio = initial.width + " / " + initial.height;
+          viewer.append(sheet);
+          observer.observe(sheet);
+        }
+      }
+
+      async function showPreview(index) {
+        const row = rows[index];
+        if (!row) return;
+        if (index === current && !preview.open && content.querySelector("iframe") && !content.hidden) {
+          preview.showModal();
+          return;
+        }
+        clearPreview();
+        current = index;
+        request = new AbortController();
+        const {signal} = request;
+        title.textContent = row.querySelector("strong").textContent;
+        title.title = title.textContent;
+        previous.disabled = index === 0;
+        next.disabled = index === rows.length - 1;
+        preview.querySelector("[data-preview-count]").textContent = `${index + 1} / ${rows.length}`;
+        preview.querySelector("[data-preview-source]").href = row.dataset.sourceUrl;
+        downloadStatus.hidden = true;
+        showMessage("正在載入預覽…");
+        if (!preview.open) preview.showModal();
+        const url = `/api/v1/courses/${encodeURIComponent(courseId)}/materials/${encodeURIComponent(row.dataset.materialId)}/preview`;
+        const unavailable = "這份教材無法直接預覽。請下載原檔或前往原平台。";
+        try {
+          const cached = cache.get(url);
+          if (cached) {
+            remember(url, cached);
+            await renderPdf(cached, signal);
+            return;
+          }
+          const response = await fetch(url, {method: "POST", headers: {"X-CSRF-Token": csrf}, signal});
+          if (!response.ok) {
+            const {code, message: detail} = await response.json();
+            if (signal.aborted) return;
+            if (code === "preview_unsupported") return showMessage(locale !== "en" && detail ? detail : unavailable);
+            if (code === "session_expired") return showMessage("平台連線已過期，請到連接設定重新登入。", true);
+            if (code === "not_found") return showMessage("找不到教材，請更新課程。");
+            return showMessage("預覽載入失敗，請重試。", true);
+          }
+          const blob = await response.blob();
+          if (signal.aborted) return;
+          const mime = blob.type.split(";")[0].trim();
+          if (mime === "application/pdf") {
+            remember(url, blob);
+            await renderPdf(blob, signal);
+            return;
+          }
+          if (!/^image\/(png|jpeg|gif|webp)$/.test(mime)) return showMessage(unavailable);
+          const viewer = document.createElement("img");
+          viewer.alt = title.textContent;
+          viewer.addEventListener("error", () => {
+            if (!signal.aborted) showMessage("預覽載入失敗，請重試。", true);
+          });
+          objectUrl = URL.createObjectURL(blob);
+          viewer.src = objectUrl;
+          content.replaceChildren(viewer);
+          message.hidden = true;
+          content.hidden = false;
+        } catch {
+          if (!signal.aborted) showMessage("預覽載入失敗，請重試。", true);
+        }
+      }
+
+      rows.forEach((row, index) => {
+        row.querySelector('[data-material-action="preview"]').addEventListener("click", () => showPreview(index));
+      });
+      previous.addEventListener("click", () => showPreview(current - 1));
+      next.addEventListener("click", () => showPreview(current + 1));
+      retry.addEventListener("click", () => showPreview(current));
+      document.addEventListener("keydown", event => {
+        if (!preview.open || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+        if (event.key === "ArrowLeft") previous.click();
+        if (event.key === "ArrowRight") next.click();
+      }, {signal: pageController.signal});
+      preview.querySelector("[data-preview-close]").addEventListener("click", () => preview.close());
+      alternate.addEventListener("click", () => {
+        useFallback = !useFallback;
+        showPreview(current);
+      });
+      preview.addEventListener("close", () => {
+        if (!preview.open && !content.querySelector("iframe")) clearPreview();
+      });
+      original.addEventListener("click", async () => {
+        const row = rows[current];
+        original.disabled = true;
+        function updateStatus(text) {
+          if (preview.open && row === rows[current]) {
+            downloadStatus.textContent = text;
+            downloadStatus.hidden = false;
+          } else notice(text);
+        }
+        try {
+          updateStatus(await downloadMaterials([row.dataset.materialId], updateStatus));
+        } catch (error) {
+          updateStatus(error.message);
+        } finally {
+          original.disabled = false;
+        }
+      });
+    }
   }
 }
 

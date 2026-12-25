@@ -21,7 +21,10 @@ from ecourse.db.models import (
     SessionState,
 )
 from ecourse.downloads import (
+    DownloadedFile,
     MaterialDownloadManager,
+    PreviewError,
+    _preview_file,
     deduplicate_filename,
     extract_eeclass_file_urls,
     extract_elearn_file_urls,
@@ -110,6 +113,9 @@ def test_extract_platform_file_urls_enforces_host_allowlist():
       <iframe src="/sys/pdfjs/viewer.html?file=%2Fsysdata%2Fdoc%2Flecture.pdf"></iframe>
     </body></html>
     """
+    assert extract_eeclass_file_urls(eeclass_html, "https://eeclass.nthu.edu.tw/media/doc/55", preview=True) == [
+        "https://eeclass.nthu.edu.tw/sysdata/doc/lecture.pdf",
+    ]
     assert extract_eeclass_file_urls(eeclass_html, "https://eeclass.nthu.edu.tw/media/doc/55") == [
         "https://eeclass.nthu.edu.tw/sys/read_attach.php?id=55",
         "https://eeclass.nthu.edu.tw/document/export/14",
@@ -214,7 +220,23 @@ def test_course_materials_selection_ui_and_download_flow(tmp_path):
     )
 
     with TestClient(app, base_url=ORIGIN) as client:
+        prefix = f"/api/v1/courses/{group_id}/materials"
+        preview = f"{prefix}/{id_pdf}/preview"
+        assert client.post(preview).status_code == 401
         headers = _login(client)
+        assert client.post(preview).status_code == 403
+        assert client.post(f"{prefix}/missing/preview", headers=headers).status_code == 404
+        assert client.post(f"{prefix}/{id_url}/preview", headers=headers).status_code == 415
+
+        for material_id, data in [(id_pdf, b"%PDF-1.4 week1"), (id_eeclass, b"%PDF-1.4 week2")]:
+            response = client.post(f"{prefix}/{material_id}/preview", headers=headers)
+            assert response.status_code == 200
+            assert response.content == data
+            assert response.headers["content-type"] == "application/pdf"
+            assert response.headers["content-disposition"].startswith("inline;")
+            assert response.headers["cache-control"] == "no-store"
+            assert response.headers["x-content-type-options"] == "nosniff"
+        assert not app.state.downloads.download_dir.exists()
 
         # 1. Verify course materials page renders selection button & hidden toolbar (no checkboxes visible initially)
         page = client.get(f"/courses/{group_id}/materials")
@@ -265,6 +287,57 @@ def test_course_materials_selection_ui_and_download_flow(tmp_path):
             assert archive.read("投影片2.pdf") == b"%PDF-1.4 week2"
             assert "參考網站" in archive.read("下載說明.txt").decode("utf-8")
 
+        # A material pointing to several attachments should not start a batch download on preview.
+        url = "https://eeclass.nthu.edu.tw/media/doc/55"
+        eeclass_responses[url] = (
+            b'<a href="/sysdata/a.pdf">A</a><a href="/sysdata/b.pdf">B</a>', "text/html", "", url,
+        )
+        response = client.post(f"{prefix}/{id_eeclass}/preview", headers=headers)
+        assert response.status_code == 415
+        assert "多個檔案" in response.json()["message"]
+
+        with db.session() as session:
+            session.delete(session.get(SessionState, conn_elearn.id))
+        response = client.post(preview, headers=headers)
+        assert response.status_code == 409
+        assert response.json()["code"] == "session_expired"
+
+
+@pytest.mark.parametrize(("data", "expected"), [
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"GIF89a", "image/gif"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"RIFF0000WEBP", "image/webp"),
+])
+def test_preview_uses_binary_signature(data, expected):
+    assert _preview_file(DownloadedFile("figure", data, "application/octet-stream")).content_type == expected
+
+
+@pytest.mark.parametrize("data", [b"<svg></svg>", b"<html>Login</html>", b"PK\x03\x04", b""])
+def test_preview_rejects_mislabeled_content(data):
+    with pytest.raises(PreviewError):
+        _preview_file(DownloadedFile("slides.pdf", data, "application/pdf"))
+
+
+def test_office_preview_requires_explicit_local_converter(monkeypatch):
+    doc = DownloadedFile("講義.pptx", b"PK\x03\x04slides", "application/octet-stream")
+    monkeypatch.delenv("ECOURSE_SOFFICE_PATH", raising=False)
+    with pytest.raises(PreviewError, match="尚未啟用"):
+        _preview_file(doc)
+
+    work_dirs = []
+
+    def convert(args, *, cwd, **kwargs):
+        assert args[0] == "/opt/soffice"
+        assert (cwd / "source.pptx").read_bytes() == doc.content
+        work_dirs.append(cwd)
+        (cwd / "source.pdf").write_bytes(b"%PDF-slides")
+
+    monkeypatch.setenv("ECOURSE_SOFFICE_PATH", "/opt/soffice")
+    monkeypatch.setattr("ecourse.downloads.subprocess.run", convert)
+    assert _preview_file(doc) == DownloadedFile("講義.pdf", b"%PDF-slides", "application/pdf")
+    assert not work_dirs[0].exists()
+
 
 def test_eeclass_pdf_link_added_after_page_load():
     import asyncio
@@ -290,3 +363,65 @@ def test_eeclass_pdf_link_added_after_page_load():
             await browser.close()
 
     asyncio.run(check())
+
+
+def test_preview_counts_documents_instead_of_list_controls():
+    base = "https://eeclass.nthu.edu.tw/media/doc/55"
+    html = """
+        <a href="/sysdata/unit.PDF?download=1&amp;id=22">Download</a>
+        <a href="/sysdata/unit.PDF?id=22#page=3">View</a>
+        <a href="/sysdata/unit.PDF?id=22&amp;inline=true">View inline</a>
+    """
+    assert len(extract_eeclass_file_urls(html, base)) == 3
+    assert extract_eeclass_file_urls(html, base, preview=True) == [
+        "https://eeclass.nthu.edu.tw/sysdata/unit.PDF?download=1&id=22"
+    ]
+    assert len(extract_eeclass_file_urls(html + '<a href="/sysdata/unit.PDF?id=23">Other</a>', base, preview=True)) > 1
+
+
+def test_preview_waits_for_late_viewer_after_download_list():
+    import asyncio
+    from ecourse.downloads import rendered_eeclass_links
+
+    class Page:
+        url = "https://eeclass.nthu.edu.tw/media/doc/55"
+        calls = 0
+
+        async def new_page(self):
+            return self
+
+        async def route(self, *args):
+            pass
+
+        async def goto(self, *args, **kwargs):
+            pass
+
+        async def content(self):
+            self.calls += 1
+            menu = '<a href="/download/1">A</a><a href="/download/2">B</a>'
+            return menu if self.calls == 1 else menu + '<iframe src="/viewer?file=%2Fdoc%2Funit.pdf"></iframe>'
+
+    page = Page()
+    assert asyncio.run(rendered_eeclass_links(page, page.url, preview=True)) == [
+        "https://eeclass.nthu.edu.tw/doc/unit.pdf"
+    ]
+
+
+def test_eeclass_extensionless_pdf_object_and_original_are_one_preview():
+    base = "https://eeclass.nthu.edu.tw/media/doc/55"
+    html = """
+        <div class="fs-pdf-container"><object type="application/pdf"
+          data="/share/pdfDownload?mediaId=55"></object></div>
+        <a class="btn btn-default" href="/media/docDownload/55/">下載原始檔</a>
+    """
+    assert extract_eeclass_file_urls(html, base, preview=True) == [
+        "https://eeclass.nthu.edu.tw/share/pdfDownload?mediaId=55"
+    ]
+    assert len(extract_eeclass_file_urls(html, base)) == 2
+
+
+def test_eeclass_article_attachment_uses_filedownload_route():
+    html = '<div class="mod_media-attachList"><a href="/filedownload/123">Week 1.pdf</a></div>'
+    assert extract_eeclass_file_urls(html, "https://eeclass.nthu.edu.tw/media/doc/12", preview=True) == [
+        "https://eeclass.nthu.edu.tw/filedownload/123"
+    ]

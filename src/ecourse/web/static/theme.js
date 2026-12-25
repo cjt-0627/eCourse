@@ -2,7 +2,7 @@
   const key = 'ecourse.appearance';
   const styleKey = 'ecourse.style'
   const root = document.documentElement
-  const defaults = {primary: 'emerald', neutral: 'slate', font: 'system', radius: 'medium', density: 'normal'}
+  const defaults = {primary: 'cyan', neutral: 'slate', font: 'system', radius: 'medium', density: 'normal'}
   function loadStyle(value) {
     let saved
     try { saved = JSON.parse(value) } catch {}
@@ -15,7 +15,8 @@
   loadStyle(savedStyle)
   const allowed = ['system', 'light', 'dark'];
   const system = window.matchMedia('(prefers-color-scheme: dark)');
-  let preference = 'system';
+  const defaultMode = 'light';
+  let preference = defaultMode;
   try { const saved = localStorage.getItem(key); if (allowed.includes(saved)) preference = saved; } catch {}
   function apply() {
     root.dataset.mode = preference;
@@ -27,10 +28,10 @@
   system.addEventListener('change', apply);
   window.addEventListener('storage', event => {
     if (event.key === styleKey || event.key === null) loadStyle(event.newValue);
-    if (event.key === key || event.key === null) { preference = allowed.includes(event.newValue) ? event.newValue : 'system'; apply(); }
+    if (event.key === key || event.key === null) { preference = allowed.includes(event.newValue) ? event.newValue : defaultMode; apply(); }
   });
   window.ecourseTheme = {
-    defaults,
+    defaults, defaultMode,
     save(style, mode) {
       if (!allowed.includes(mode)) return false
       const value = JSON.stringify(style)

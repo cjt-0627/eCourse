@@ -22,7 +22,7 @@
   --soft: var(--ui-bg-elevated);
   --focus: var(--ui-primary);
   --green: var(--ui-primary);
-  --on-accent: var(--ui-text-inverted);
+  --on-accent: #fff;
   --success: var(--ui-primary);
   --error: var(--ui-error);
   accent-color: var(--ui-primary);
@@ -31,7 +31,29 @@
 :root:not(.dark), :root:not(.dark) [data-swatch]:not([data-neutral]) { --ui-primary: var(--ui-color-primary-700) }
 :root.dark, :root.dark [data-swatch]:not([data-neutral]) { --ui-primary: var(--ui-color-primary-400) }
 :root:not(.dark) { --ui-error: var(--ui-color-error-700) }
-:root.dark { --canvas: var(--ui-color-neutral-950) }
+/* Neutral surfaces stay dark across every background palette. */
+:root.dark {
+  --canvas: var(--ui-color-neutral-950);
+  --ui-text: #fff;
+  --ui-text-highlighted: #fff;
+  --ui-text-toned: #fff;
+  --ui-text-muted: #fff;
+  --ui-text-dimmed: #fff;
+  --on-accent: #000;
+}
+@supports (color: contrast-color(red)) {
+  :root[data-theme] { --on-accent: contrast-color(var(--ui-primary)) }
+}
+:is(button,a,span).bg-primary { color: var(--on-accent) }
+:is(button,a,span).bg-error, button.danger, .submission-check.overdue {
+  color: #fff;
+  color: contrast-color(var(--ui-error));
+}
+:root.dark #navigation :is(.destination[aria-current=page], .initials),
+:root.dark :is(.segments button[aria-pressed=true], .badge, .status-badge, .settings-tabs a, .course-tabs a, .sample [data-slot=base]),
+:root.dark main a:not(.button):not(.bg-primary) { color: #fff }
+:root.dark #navigation .destination[aria-current=page] { box-shadow: inset 3px 0 var(--ui-primary) }
+:root.dark .segments button[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--ui-primary) }
 body { color: var(--ui-text); font-size: .94rem; line-height: 1.6 }
 h1,h2,h3,legend,.row strong { color: var(--ink) }
 main > header { margin-bottom: 1.65rem; padding-bottom: 1.2rem; border-bottom: 1px solid var(--line) }
@@ -40,6 +62,7 @@ h2 { font-weight: 650; letter-spacing: -.015em }
 main > .panel + .panel { margin-top: 1rem }
 main > .grid { align-items: start }
 .panel :is(h2, .row strong) a,.row a { color: inherit; text-decoration: none }
+.row .actions a:is(.bg-primary, .button:not(.secondary)) { color: #fff }
 .panel a:hover strong,.panel h2 a:hover { color: var(--ui-primary) }
 .panel p:not(:last-child) { margin-bottom: .9rem }
 main [data-slot=root]:is(.panel,.course-tile),.stats article[data-slot=root],.login-card[data-slot=root] {
@@ -110,7 +133,12 @@ button[data-slot=base][data-choice=disabled] { flex-basis: 100% }
 :root[data-density] .row { padding-block: calc(1.1rem * var(--space)) }
 :root[data-density] :is(.stats,main>.grid,.course-grid,.course-platform-cards) { gap: calc(1rem * var(--space)) }
 :root[data-density] :is(.panel,.stats article)>[data-slot=body] { padding: calc(clamp(1rem,2vw,1.5rem) * var(--space)) }
-:root[data-density] .course-tile-link { padding-block: calc(.8rem * var(--space)) }
+/* List rows already supply their own vertical inset, including after filtering. */
+#todo-list:has(.todo:not([hidden])) > [data-slot=body] { padding-block: 0 }
+.panel > [data-slot=body] > h2:has(+ .row),
+.course-section > [data-slot=body]:has(> .row, > .announcement-card) > header h2 { margin-bottom: 0 }
+:root[data-density] .course-grid:not([data-overview]) .course-tile-link { padding-block: calc(.8rem * var(--space)) }
+:root[data-density] .course-grid[data-overview] .course-tile-link { padding-block: calc(1.25rem * var(--space)) }
 
 /* The preview chips and page share the same light/dark surface pairs. */
 [data-neutral="slate"]   { --light-canvas: #e4ecf6; --dark-canvas: #101c30 }

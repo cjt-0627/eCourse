@@ -206,7 +206,8 @@ def begin_school_auth(settings, account: str, password: str, *, platform: str = 
         # Reuse an owner that never saved any credential (e.g. the internal
         # owner created before first sign-in); otherwise each school account
         # gets its own owner so its data stays isolated.
-        owner = next((o for o in owners if session.query(CredentialSecret.id).filter(CredentialSecret.owner_id == o.id).first() is None), None)
+        # Public sign-ins must never share an unused owner during concurrent first logins.
+        owner = None if settings.demo else next((o for o in owners if session.query(CredentialSecret.id).filter(CredentialSecret.owner_id == o.id).first() is None), None)
         if owner is None:
             owner = Owner(
                 login_name="school-owner" if not owners else f"school-owner-{secrets.token_hex(6)}",

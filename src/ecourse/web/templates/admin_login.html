@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>管理員登入 · eCourse</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;font:16px/1.6 system-ui,sans-serif;background:#e4ecf6;color:#192e2b;padding:20px}
+main{width:min(100%,420px);padding:clamp(24px,6vw,42px);border-radius:24px;background:white;border:1px solid #dfe7e4;box-shadow:0 16px 55px #13332a0b}
+header,button{display:flex;align-items:center;gap:8px}header{justify-content:space-between}b{font-size:24px;letter-spacing:-1px}small{font-size:13px;color:#48635f}
+svg{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}h1{margin:36px 0 8px;font-size:27px}p{margin:0 0 26px;color:#516863;font-size:15px}
+button{justify-content:center;width:100%;padding:15px 12px;cursor:pointer;border:none;border-radius:12px;background:#0e7490;color:white;font:inherit;font-weight:600}button:hover{background:#155e75}button:disabled{opacity:.65}footer{margin-top:24px;border-top:1px solid #e5ebe9;padding-top:18px}#message{color:#a02820;margin:12px 0 0}#message:empty{display:none}
+</style><script defer src="/admin/passkey.js"></script></head>
+<body><main><header><b><svg width="15" viewBox="3.35 3.35 17.3 17.3" stroke-width="2.5" aria-hidden="true"><path d="M4.5 12h15a7.5 7.5 0 1 0-2.2 5.3M12 12v7.5"/></svg>Course</b><small>Demo 管理後台</small></header>
+<h1>管理員登入</h1><p id="intro">請用已註冊的 Passkey，透過指紋、臉部辨識或裝置螢幕鎖驗證身分。</p>
+<button type="button"><svg width="22" viewBox="0 0 24 24" stroke-width="1.8" aria-hidden="true"><circle cx="8" cy="8" r="4"/><path d="M2 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 4 2M19 13v8l2-2-2-2 2-2"/><circle cx="19" cy="10" r="3"/></svg><span>使用 Passkey 登入</span></button>
+<p role="alert" id="message"></p><footer><small>僅限管理員使用。首次註冊請使用專屬邀請連結。</small></footer></main></body></html>

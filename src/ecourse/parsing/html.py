@@ -67,7 +67,7 @@ def parse_courses(html: str, base_url: str, platform: str) -> tuple[Course, ...]
         classes = attrs.get("class", "")
         if not remote_id or not text or is_platform_tutorial(text, platform):
             continue
-        if platform == "elearn" and not ("course" in classes or "/course/view.php" in url):
+        if platform == "elearn" and (not re.fullmatch(r"[0-9]+", remote_id) or not ("course" in classes or "/course/view.php" in url)):
             continue
         container = anchor.find_parent(["article", "li", "tr", "div"])
         context = " ".join(container.get_text(" ", strip=True).split()) if container else text
@@ -78,7 +78,12 @@ def parse_courses(html: str, base_url: str, platform: str) -> tuple[Course, ...]
             accessible_text, text, context,
         ]
         code = next((value for candidate in candidates if (value := normalize_course_code(candidate))), None)
-        found.setdefault(remote_id, Course(remote_id, text, url, course_code=code))
+        if platform == "elearn" and not code and (anchor.find_parent("nav") or anchor.find_parent(role="navigation")):
+            continue
+        previous = found.setdefault(remote_id, Course(remote_id, text, url, course_code=code))
+        # A navigation link may precede the Moodle card containing the full course code.
+        if platform == "elearn" and code and re.match(r"^\d{5}[A-Z]", code) and not re.match(r"^\d{5}[A-Z]", previous.course_code or ""):
+            found[remote_id] = replace(previous, course_code=code)
     return tuple(found.values())
 
 

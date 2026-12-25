@@ -11,7 +11,6 @@ import secrets
 import signal
 import time
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit
 
 from sqlalchemy import func, or_, select, update
 
@@ -23,7 +22,6 @@ from ecourse.vault import Vault
 from ecourse.ipc import IPCError, WorkerIPCServer, ipc_socket_path
 from ecourse.parsing.dates import is_within_current_nthu_term
 from ecourse.parsing.html import normalize_course_code, parse_eeclass_bulletin_date
-from ecourse.platforms import managed_platform_url
 from ecourse.adapters.base import CourseItem
 
 
@@ -88,7 +86,7 @@ def _course_title_quality(value: str) -> tuple[int, int]:
 class Worker:
     def __init__(self, settings, *, adapters=None, adapter_loader=None, worker_id=None, clock=None,
                  version="0.1.0", retry_delays=(1, 5, 15), periodic_sync=True,
-                 platform_opener=None, job_timeout_seconds=JOB_TIMEOUT_SECONDS):
+                 job_timeout_seconds=JOB_TIMEOUT_SECONDS):
         self.settings = settings
         self.db = Database(settings)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -99,7 +97,6 @@ class Worker:
         self.version = version
         self.retry_delays = tuple(retry_delays)
         self.periodic_sync = periodic_sync
-        self.platform_opener = platform_opener
         self.job_timeout_seconds = job_timeout_seconds
         self.stop_event = asyncio.Event()
         self.challenges = {}
@@ -859,19 +856,6 @@ class Worker:
                 self.challenges[attempt.id] = {"owner_id": owner_id, "connection_id": connection_id, "generation": generation, "platform": connection.platform if connection else None, "adapter_attempt_id": login.get("attempt_id"), **challenge}
 
     async def ipc_handler(self, action, request):
-        if action == "platform.open":
-            return await self.open_platform(
-                request.get("owner_id"), request.get("platform"), request.get("target_url"),
-            )
-        if action == "platform.prepare_handoff":
-            return await self.open_platform(
-                request.get("owner_id"), request.get("platform"), request.get("target_url"),
-                prepare_only=True,
-            )
-        if action == "platform.export_cookies":
-            return self.export_platform_cookies(
-                request.get("owner_id"), request.get("platform"),
-            )
         attempt_id, owner_id = request.get("attempt_id"), request.get("owner_id")
         challenge = self.challenges.get(attempt_id)
         if not challenge or challenge["owner_id"] != owner_id or challenge.get("challenge_id") != request.get("challenge_id"):
@@ -911,150 +895,6 @@ class Worker:
         self.challenge_tasks.add(task)
         task.add_done_callback(self.challenge_tasks.discard)
         return accepted
-
-    async def open_platform(self, owner_id, platform, target_url=None, *, prepare_only=False):
-        try:
-            target_url = managed_platform_url(platform, target_url)
-        except ValueError as exc:
-            raise IPCError("invalid_platform_url", str(exc)) from exc
-        with self.db.session() as session:
-            connection = session.scalar(select(m.PlatformConnection).where(
-                m.PlatformConnection.owner_id == owner_id,
-                m.PlatformConnection.platform == platform,
-            ))
-            if not connection or not connection.credential_id or connection.auth_state == "not_connected":
-                raise IPCError("not_connected", "平台尚未連接。")
-            connection_id, generation = connection.id, connection.generation
-            expected_remote_id = connection.remote_account_id
-            last_verified_at = connection.last_verified_at
-            auth_state = connection.auth_state
-        if last_verified_at and last_verified_at.tzinfo is None:
-            last_verified_at = last_verified_at.replace(tzinfo=timezone.utc)
-        recently_verified = (
-            auth_state == "connected"
-            and last_verified_at is not None
-            and last_verified_at >= self.clock() - timedelta(minutes=65)
-        )
-        storage_state = self._load_session_state(connection_id, platform, owner_id)
-        if not storage_state:
-            attempt_id = self._queue_reauthentication(connection_id, owner_id, generation)
-            return {"status": "reauthentication_required", "attempt_id": attempt_id, "platform": platform}
-        # A browser handoff must export the cookie snapshot produced by its own
-        # verification. Platform requests made after an hourly verification can
-        # rotate Moodle/WAF cookies without updating the persisted snapshot, so
-        # recency alone is not sufficient when cookies are about to leave the
-        # isolated worker context for Brave.
-        if prepare_only or not recently_verified:
-            adapter = self.adapters.get(platform)
-            if adapter is None and self.adapter_loader:
-                try:
-                    self.adapters.update(await self.adapter_loader() or {})
-                    adapter = self.adapters.get(platform)
-                except Exception as exc:
-                    raise IPCError("adapter_unavailable", "平台登入元件無法啟動。") from exc
-            if adapter is None:
-                raise IPCError("adapter_unavailable", "平台登入元件無法啟動。")
-            try:
-                verified = _plain(await adapter.verify_session(storage_state))
-            except Exception as exc:
-                raise IPCError(getattr(exc, "code", "upstream_unavailable"), "暫時無法驗證平台登入狀態。") from exc
-            status = str(verified.get("status"))
-            if status in {"expired", "session_expired"} or verified.get("error_code") == "protected_page_not_reached":
-                attempt_id = self._queue_reauthentication(connection_id, owner_id, generation)
-                return {"status": "reauthentication_required", "attempt_id": attempt_id, "platform": platform}
-            if status not in {"connected", "valid", "ok"}:
-                raise IPCError(verified.get("error_code") or status, "平台登入狀態無法確認。")
-            verified_remote = verified.get("remote_account_id")
-            if expected_remote_id and verified_remote != expected_remote_id:
-                raise IPCError("identity_mismatch", "平台登入身分與已連接帳號不符。")
-            refreshed_state = verified.get("storage_state")
-            if refreshed_state:
-                if not self._save_session_state(
-                    connection_id, platform, owner_id, generation,
-                    refreshed_state, verified_remote,
-                ):
-                    raise IPCError("identity_mismatch", "平台登入身分與已連接帳號不符。")
-                storage_state = refreshed_state
-            else:
-                self._mark_connection_verified(connection_id, generation, verified_remote)
-        if prepare_only:
-            return {"status": "ready", "platform": platform, "target_url": target_url}
-        if self.platform_opener is None:
-            raise IPCError("managed_browser_unavailable", "專用瀏覽器無法啟動。")
-        try:
-            opened = await self.platform_opener(storage_state, target_url)
-        except Exception as exc:
-            logging.exception("managed platform browser failed to open")
-            raise IPCError("managed_browser_unavailable", "專用瀏覽器無法啟動。") from exc
-        if opened and opened.pop("session_expired", False):
-            attempt_id = self._queue_reauthentication(connection_id, owner_id, generation)
-            return {"status": "reauthentication_required", "attempt_id": attempt_id, "platform": platform}
-        return {"status": "opened", "platform": platform, **(opened or {})}
-
-    def export_platform_cookies(self, owner_id, platform):
-        try:
-            managed_platform_url(platform)
-        except ValueError as exc:
-            raise IPCError("invalid_platform", str(exc)) from exc
-        with self.db.session() as session:
-            connection = session.scalar(select(m.PlatformConnection).where(
-                m.PlatformConnection.owner_id == owner_id,
-                m.PlatformConnection.platform == platform,
-                m.PlatformConnection.auth_state == "connected",
-            ))
-            if not connection:
-                raise IPCError("not_connected", "平台尚未連接。")
-            connection_id = connection.id
-        storage_state = self._load_session_state(connection_id, platform, owner_id)
-        if not storage_state:
-            raise IPCError("session_expired", "平台登入狀態不存在。")
-        official_host = urlsplit(managed_platform_url(platform)).hostname
-        # Replace the platform's complete cookie set as one snapshot. eLearn's
-        # front-end protection cookies and Moodle session are observed and
-        # refreshed together; mixing a new session with stale Brave WAF state
-        # causes an immediate redirect back to the logged-out landing page.
-        cookies = []
-        for cookie in storage_state.get("cookies", []):
-            domain = str(cookie.get("domain", "")).lstrip(".").casefold()
-            if domain != official_host:
-                continue
-            cookies.append({key: cookie[key] for key in (
-                "name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite",
-            ) if key in cookie})
-        if not cookies:
-            raise IPCError("session_expired", "平台登入 Cookie 不存在。")
-        return {"status": "ready", "platform": platform, "cookies": cookies}
-
-    def _queue_reauthentication(self, connection_id, owner_id, generation):
-        with self.db.session() as session:
-            connection = session.get(m.PlatformConnection, connection_id)
-            if not connection or connection.owner_id != owner_id or connection.generation != generation:
-                raise IPCError("stale_generation", "平台連接版本已改變。")
-            attempt = session.scalar(select(m.LoginAttempt).where(
-                m.LoginAttempt.connection_id == connection_id,
-                m.LoginAttempt.generation == generation,
-                m.LoginAttempt.state.in_(("queued", "authenticating", "challenge_required")),
-            ).order_by(m.LoginAttempt.created_at.desc()))
-            if attempt is None:
-                attempt = m.LoginAttempt(
-                    owner_id=owner_id, connection_id=connection_id,
-                    generation=generation, state="queued",
-                )
-                session.add(attempt)
-                session.flush()
-            active_job = session.scalar(select(m.SyncJob.id).where(
-                m.SyncJob.connection_id == connection_id,
-                m.SyncJob.generation == generation,
-                m.SyncJob.state.in_(("queued", "running", "waiting_user")),
-            ))
-            if not active_job:
-                session.add(m.SyncJob(
-                    owner_id=owner_id, connection_id=connection_id,
-                    generation=generation, preferences_version=connection.preferences_version,
-                    scheduled_at=self.clock(),
-                ))
-            connection.auth_state, connection.error_code = "authenticating", None
-            return attempt.id
 
     async def _terminate_challenge(self, attempt_id, challenge, error_code, *, expired=False, discard_context=False):
         if discard_context:
@@ -1463,7 +1303,7 @@ def main():
 async def run_worker(settings, *, adapters=None, worker_id=None, stop_event=None,
                      retry_delays=(1, 5, 15), periodic_sync=True):
     """Stable CLI/dev entry point. Returns after cancellation or stop_event."""
-    playwright = managed_browser = captcha_solver = lazy_browser = None
+    captcha_solver = lazy_browser = None
 
     if adapters is None:
         from ecourse.adapters import create_platform_adapters
@@ -1480,25 +1320,9 @@ async def run_worker(settings, *, adapters=None, worker_id=None, stop_event=None
         captcha_solver = OAuthCaptchaSolver(lazy_browser)
         adapters = create_platform_adapters(lazy_browser, captcha_solver)
 
-    async def open_managed_platform(storage_state, target_url):
-        nonlocal playwright, managed_browser
-        if playwright is None:
-            from playwright.async_api import async_playwright
-            playwright = await async_playwright().start()
-        if managed_browser is None:
-            from ecourse.managed_browser import ManagedPlatformBrowser
-            brave_path = "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"
-            managed_browser = ManagedPlatformBrowser(
-                playwright.chromium,
-                executable_path=brave_path if os.access(brave_path, os.X_OK) else None,
-                chromium_sandbox=settings.chromium_sandbox,
-            )
-        return await managed_browser.open(storage_state, target_url)
-
     worker = Worker(
         settings, adapters=adapters,
         worker_id=worker_id, retry_delays=retry_delays, periodic_sync=periodic_sync,
-        platform_opener=open_managed_platform,
     )
     shutdown = stop_event or asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -1532,18 +1356,10 @@ async def run_worker(settings, *, adapters=None, worker_id=None, stop_event=None
                     await close_fn()
                 except Exception:
                     pass
-        try:
-            if lazy_browser is not None:
-                await lazy_browser.close()
-            elif captcha_solver is not None:
-                await captcha_solver.close()
-        finally:
-            try:
-                if managed_browser:
-                    await managed_browser.close()
-            finally:
-                if playwright:
-                    await playwright.stop()
+        if lazy_browser is not None:
+            await lazy_browser.close()
+        elif captcha_solver is not None:
+            await captcha_solver.close()
 
 
 if __name__ == "__main__":

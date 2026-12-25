@@ -8,7 +8,7 @@ const all = selector => Array.from(document.querySelectorAll(selector)).filter(e
 const attributes = el => Object.fromEntries([...el.attributes].map(a => [a.name, a.value]))
 const icons = {
   sync: 'i-lucide-refresh-cw', 'edit-event': 'i-lucide-pencil',
-  'delete-event': 'i-lucide-trash-2', 'open-platform': 'i-lucide-external-link',
+  'delete-event': 'i-lucide-trash-2',
   connect: 'i-lucide-link', 'open-delete-account': 'i-lucide-trash-2'
 }
 const stats = all('.stats article').map((el, i) => ({
@@ -17,7 +17,7 @@ const stats = all('.stats article').map((el, i) => ({
   color: ['primary', 'info', 'error', 'warning'][i]
 }))
 const buttons = all(tutorial ? 'button[data-tour]' : 'main button, main a.button, .settings-tabs a, .course-tabs a')
-  .filter(el => !el.matches('.icon') && !el.closest('.source-content'))
+  .filter(el => !el.matches('.icon, a[target="_blank"]') && !el.closest('.source-content'))
   .map(el => {
     const tab = el.closest('.settings-tabs, .course-tabs')
     const plain = el.matches('.link, [data-choice]')
@@ -72,7 +72,7 @@ onMounted(() => {
   </UButton>
   <UInput v-for="(input, i) in inputs" :key="'i'+i" :ref="c => capture(input.el, c)"
     v-bind="input.props" :default-value="input.el.value" :icon="input.icon" class="w-full" size="lg" />
-  <UBadge v-for="(badge, i) in badges" :key="'tag'+i" :ref="c => capture(badge, c)"
+  <UBadge class="status-badge" v-for="(badge, i) in badges" :key="'tag'+i" :ref="c => capture(badge, c)"
     :color="badge.matches('.error') ? 'error' : 'primary'" variant="soft">{{ badge.textContent }}</UBadge>
   <UCard v-for="(stat, i) in stats" :key="'s'+i" :ref="c => capture(stat.el, c)" as="article">
     <div class="metric"><span>{{ stat.label }}</span><UBadge :color="stat.color" variant="soft" size="lg"><UIcon :name="stat.icon" class="size-5" /></UBadge></div>

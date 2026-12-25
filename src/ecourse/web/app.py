@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 import json
 import math
 import secrets
@@ -32,9 +33,10 @@ from ecourse.config import Settings
 from ecourse.course_catalog import CourseCatalog
 from ecourse.db import Database
 from ecourse.db.models import AppSession, Owner, PlatformConnection, ScheduleState, SyncJob
-from ecourse.downloads import MaterialDownloadManager
-from ecourse.platforms import BRAVE_EXTENSION_ID
+from ecourse.downloads import MaterialDownloadManager, PreviewError
+from ecourse.platforms import PLATFORM_HOME
 from ecourse.services import Service, ServiceError
+from ecourse.submissions import Submissions, SubmissionError, UNCERTAIN, assignment_url
 from ecourse.web.i18n import localized_course_name, normalize_locale, translator
 
 
@@ -195,9 +197,19 @@ class SlidingLimiter:
     def __init__(self, limit: int, seconds: int):
         self.limit, self.seconds = limit, seconds
         self.events: dict[str, deque[float]] = defaultdict(deque)
+        self.lock = threading.Lock()
+        self.next_cleanup = 0.0
 
     def allow(self, key: str) -> bool:
-        now = time.monotonic()
+        with self.lock:
+            return self._allow(key, time.monotonic())
+
+    def _allow(self, key, now):
+        if now >= self.next_cleanup:
+            for old in list(self.events):
+                if self.events[old][-1] <= now - self.seconds:
+                    del self.events[old]
+            self.next_cleanup = now + self.seconds
         queue = self.events[key]
         while queue and queue[0] <= now - self.seconds:
             queue.popleft()
@@ -310,42 +322,59 @@ def create_app(settings=None) -> FastAPI:
     app.state.settings, app.state.db, app.state.service = settings, db, service
     app.state.course_catalog = CourseCatalog(Path(settings.data_dir) / "nthu_course_catalog.json")
     app.state.login_limiter = SlidingLimiter(8, 300)
-    app.state.browser_handoffs = {}
+    ip_logins = SlidingLimiter(60, 300) if settings.demo else app.state.login_limiter
+    requests = SlidingLimiter(600, 60)
+    global_logins = SlidingLimiter(90, 300)
+    writes = SlidingLimiter(90, 60)
+    syncs = SlidingLimiter(3, 60)
+    downloads = SlidingLimiter(6, 60)
     app.state.downloads = MaterialDownloadManager(db, settings.secret_dir, Path(settings.runtime_dir) / "downloads", chromium_sandbox=settings.chromium_sandbox)
+    app.state.submissions = Submissions(db, app.state.downloads._load_session_state, settings.chromium_sandbox)
     templates = Environment(loader=FileSystemLoader(ROOT / "templates"), autoescape=select_autoescape(["html", "xml"]))
+    templates.globals["platform_home"] = PLATFORM_HOME
     templates.filters["taipei"] = _taipei
     templates.filters["exp_progress"] = _exp_progress
     assets = ROOT / "static"
     static_prefix = _static_prefix(assets)
+    templates.globals["demo"] = settings.demo
     templates.globals["static_prefix"] = static_prefix
     files = StaticFiles(directory=assets)
     app.mount(static_prefix, GZipMiddleware(files, minimum_size=1024, compresslevel=3), name="assets")
     app.mount("/static", files, name="static")
+
+    def limited(request, seconds):
+        response = _error(request, 429, "rate_limited", "操作過於頻繁，請稍後再試。", True)
+        response.headers["Retry-After"] = str(seconds)
+        return response
 
     @app.middleware("http")
     async def security(request: Request, call_next):
         request.state.request_id = request.headers.get("x-request-id", str(uuid.uuid4()))[:128]
         host = request.headers.get("host", "").split(":", 1)[0].lower().rstrip(".")
         allowed = {str(x).lower() for x in getattr(settings, "allowed_hosts", ("localhost", "127.0.0.1"))}
+        peer = request.client.host if request.client else "unknown"
+        # Demo TCP is private to the reverse proxy, which overwrites X-Demo-IP.
+        request.state.ip = request.headers.get("x-demo-ip", peer) if settings.demo else peer
         if host not in allowed:
             response = _error(request, 400, "invalid_host", "此 Host 不在允許清單中。")
+        elif settings.demo and request.url.path not in {"/health/live", "/health/ready"} and not requests.allow(request.state.ip):
+            response = limited(request, 60)
+        elif settings.demo and request.url.path.rstrip("/") in {
+            "/api/v1/credentials", "/api/v1/settings/credentials", "/api/v1/setup"
+        }:
+            response = _error(request, 403, "demo_restricted", "展示版不提供更換校務帳號。")
         else:
             response = await call_next(request)
         response.headers["X-Request-ID"] = request.state.request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["X-Frame-Options"] = "DENY"
-        # Pinned Nuxt UI emerald/slate palette. Only this generated style is allowed inline.
-        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'sha256-wGSASyYmUk42+SJrGcTE8wZAf8NAI6iVHk/Hz1IYKgs='; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        # Pinned Nuxt UI cyan/slate palette. Only this generated style is allowed inline.
+        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self' 'sha256-/k4p4mye6oiWCOwsrpgzBYxA0rDGnMW/2iIB/3LE9nc='; img-src 'self' data: blob:; frame-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
         if request.url.path.startswith(static_prefix + "/") and response.status_code == 200:
             response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
         elif request.url.path != "/health/live":
             response.headers["Cache-Control"] = "no-store"
-        extension_origin = f"chrome-extension://{BRAVE_EXTENSION_ID}"
-        if request.url.path.startswith("/api/v1/browser-extension/handoffs/") and request.headers.get("origin") == extension_origin:
-            response.headers["Access-Control-Allow-Origin"] = extension_origin
-            response.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
-            response.headers["Vary"] = "Origin"
         return response
 
     def current(request: Request) -> tuple[Owner, AppSession]:
@@ -363,11 +392,19 @@ def create_app(settings=None) -> FastAPI:
             raise HTTPException(403, "csrf_failed")
         if request.headers.get("origin") != _origin(settings):
             raise HTTPException(403, "origin_failed")
+        if settings.demo:
+            path = request.url.path.rstrip("/")
+            if (not writes.allow(auth[0].id)
+                    or (path.endswith(("/sync", "/retry", "/connect")) and not syncs.allow(auth[0].id))
+                    or (path.endswith(("/materials/download", "/submission")) and not downloads.allow(auth[0].id))):
+                raise HTTPException(429, "rate_limited")
         return auth
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):
         messages = {"authentication_required": "請先登入。", "csrf_failed": "安全驗證已失效，請重新整理後再試。", "origin_failed": "請求來源不受信任。"}
+        if exc.status_code == 429:
+            return limited(request, 60)
         code = str(exc.detail)
         return _error(request, exc.status_code, code, messages.get(code, "無法完成請求。"))
 
@@ -411,9 +448,10 @@ def create_app(settings=None) -> FastAPI:
         supplied = request.headers.get("x-csrf-token", "")
         if request.headers.get("origin") != _origin(settings) or not supplied or not secrets.compare_digest(supplied, body.csrf_token):
             return _error(request, 403, "csrf_failed", "安全驗證已失效，請重新整理後再試。")
-        ip = request.client.host if request.client else "unknown"
-        if not app.state.login_limiter.allow(f"ip:{ip}") or not app.state.login_limiter.allow(f"account:{body.login_name.casefold()}"):
-            return _error(request, 429, "rate_limited", "嘗試次數過多，請稍後再試。", True)
+        if (not ip_logins.allow(f"ip:{request.state.ip}")
+                or not app.state.login_limiter.allow(f"account:{body.login_name.strip().casefold()}")
+                or (settings.demo and not global_logins.allow("all"))):
+            return limited(request, 300)
         device_label = request.headers.get("user-agent", "瀏覽器")[:120]
         found = authenticate_school_credential(settings, body.login_name, body.password)
         if found is not None:
@@ -508,8 +546,6 @@ def create_app(settings=None) -> FastAPI:
         owner_id = auth[0].id
         result = service.delete_account(owner_id)
         app.state.downloads.purge_owner(owner_id)
-        for token in [k for k, v in app.state.browser_handoffs.items() if v.get("owner_id") == owner_id]:
-            app.state.browser_handoffs.pop(token, None)
         response = _data(request, result)
         response.delete_cookie(SESSION_COOKIE, path="/")
         response.delete_cookie(COURSE_ORDER_COOKIE, path="/")
@@ -549,6 +585,18 @@ def create_app(settings=None) -> FastAPI:
     @app.get("/api/v1/courses/{course_id}/materials")
     def course_materials(course_id: str, request: Request, user=Depends(owner)):
         return _data(request, service.list_course_materials(user.id, course_id))
+
+    @app.post("/api/v1/courses/{course_id}/materials/{material_id}/preview")
+    async def preview_material(course_id: str, material_id: str, request: Request, auth=Depends(require_write)):
+        try:
+            file = await app.state.downloads.preview(auth[0].id, course_id, material_id)
+        except LookupError:
+            return _error(request, 404, "not_found", "找不到這份教材。")
+        except PreviewError as exc:
+            return _error(request, exc.status, exc.code, str(exc), exc.status == 503)
+        return Response(file.content, media_type=file.content_type, headers={
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(file.filename, safe='')}",
+        })
 
     @app.post("/api/v1/courses/{course_id}/materials/download")
     async def download_course_materials(course_id: str, body: MaterialDownloadBody, request: Request, auth=Depends(require_write)):
@@ -599,6 +647,16 @@ def create_app(settings=None) -> FastAPI:
 
     @app.get("/api/v1/items/{item_id}")
     def item(item_id: str, request: Request, user=Depends(owner)): return _data(request, service.get_item(user.id, item_id))
+
+    @app.post("/api/v1/items/{item_id}/submission")
+    async def submit_assignment(item_id: str, request: Request, auth=Depends(require_write)):
+        try:
+            result = await app.state.submissions.send(auth[0].id, item_id, request)
+        except SubmissionError as exc:
+            return _error(request, 409, "submission_not_confirmed", str(exc), retryable=exc.retryable)
+        except Exception:
+            return _error(request, 502, "submission_unverified", UNCERTAIN)
+        return _data(request, result)
 
     @app.put("/api/v1/items/{item_id}/preference")
     def preference(item_id: str, body: PreferenceBody, request: Request, auth=Depends(require_write)):
@@ -662,52 +720,6 @@ def create_app(settings=None) -> FastAPI:
     def retry_connection(platform: str, request: Request, auth=Depends(require_write)):
         if platform not in PLATFORMS: raise HTTPException(404, "not_found")
         return _data(request, service.retry_connection(auth[0].id, platform), 202)
-
-    @app.post("/api/v1/connections/{platform}/open")
-    async def open_platform(platform: str, request: Request, auth=Depends(require_write)):
-        if platform not in PLATFORMS: raise HTTPException(404, "not_found")
-        payload = await request.json()
-        result = await service.open_platform(auth[0].id, platform, payload.get("target_url"))
-        return _data(request, result, 202 if result.get("status") == "reauthentication_required" else 200)
-
-    @app.post("/api/v1/connections/{platform}/extension-handoff")
-    async def prepare_extension_handoff(platform: str, request: Request, auth=Depends(require_write)):
-        if platform not in PLATFORMS: raise HTTPException(404, "not_found")
-        payload = await request.json()
-        result = await service.prepare_platform_handoff(auth[0].id, platform, payload.get("target_url"))
-        if result.get("status") != "ready":
-            return _data(request, result, 202)
-        token = secrets.token_urlsafe(32)
-        app.state.browser_handoffs[token] = {
-            "owner_id": auth[0].id,
-            "platform": platform,
-            "target_url": result["target_url"],
-            "expires_at": time.monotonic() + 15,
-        }
-        return _data(request, {
-            "status": "ready", "handoff_token": token,
-            "extension_id": BRAVE_EXTENSION_ID,
-        })
-
-    @app.options("/api/v1/browser-extension/handoffs/{token}")
-    def extension_handoff_options(token: str, request: Request):
-        if request.headers.get("origin") != f"chrome-extension://{BRAVE_EXTENSION_ID}":
-            return _error(request, 403, "forbidden", "扩充功能来源无效。")
-        return Response(status_code=204)
-
-    @app.post("/api/v1/browser-extension/handoffs/{token}")
-    async def consume_extension_handoff(token: str, request: Request):
-        if request.headers.get("origin") != f"chrome-extension://{BRAVE_EXTENSION_ID}":
-            return _error(request, 403, "forbidden", "扩充功能来源无效。")
-        handoff = app.state.browser_handoffs.pop(token, None)
-        if not handoff or handoff["expires_at"] < time.monotonic():
-            return _error(request, 410, "handoff_expired", "浏览器交接码已失效，请重新点击。")
-        cookies = await service.export_platform_cookies(handoff["owner_id"], handoff["platform"])
-        return _data(request, {
-            "platform": handoff["platform"],
-            "target_url": handoff["target_url"],
-            "cookies": cookies,
-        })
 
     @app.delete("/api/v1/connections/{platform}")
     def disconnect(platform: str, request: Request, auth=Depends(require_write)):
@@ -825,7 +837,6 @@ def create_app(settings=None) -> FastAPI:
         courses = _apply_course_order(service.list_grades(owner_id), owner_id, request.cookies.get(COURSE_ORDER_COOKIE))
         graded = []  # 已經有成績的課程
         waiting = []  # 還沒有成績的課程
-        assumed_maximum = False  # 有沒有任何一門課用到「滿分 100」的假設
         has_summary = False  # 有沒有任何一門課畫得出總分進度條
         for course in courses:
             has_content = False  # 有沒有值得列在上面的內容：分數、比重，或自己新增的項目
@@ -851,9 +862,7 @@ def create_app(settings=None) -> FastAPI:
                 waiting.append(course)
             if course["summary"]:
                 has_summary = True
-                if course["summary"]["assumed_maximum"]:
-                    assumed_maximum = True
-        return {"graded": graded, "waiting": waiting, "assumed_maximum": assumed_maximum, "has_summary": has_summary}
+        return {"graded": graded, "waiting": waiting, "has_summary": has_summary}
 
     def dashboard_data(owner_id):
         value = service.dashboard(owner_id)
@@ -961,6 +970,17 @@ def create_app(settings=None) -> FastAPI:
         if auth is None: return RedirectResponse("/login", 303)
         data = loader(auth[0].id)
         data["external_url"] = _school_url(data.get("source_url"))
+        # eeclass reports grading progress in the generic status field.
+        if (data.get("platform") == "eeclass" and data.get("kind") == "assignment"
+                and data.get("remote_status") in {"submitted", "graded"}
+                and data.get("remote_status_text") in {"尚未批改", "待批改", "未批改", "批改中", "已批改", "已評分"}):
+            data["grading_status_text"] = data.get("grading_status_text") or data["remote_status_text"]
+            data["remote_status_text"] = "已繳交"
+        data["can_submit"] = (
+            data.get("kind") == "assignment" and not data.get("archived_at")
+            and data.get("remote_status") in {"not_submitted", "unknown"}
+            and assignment_url(data.get("platform"), data.get("external_url"))
+        )
         back_href, back_label, nav_active = _resolve_detail_back(request, active)
         data["back_href"] = back_href
         data["back_label"] = back_label

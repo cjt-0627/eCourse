@@ -131,7 +131,7 @@ def test_ai_web_surface_is_removed(web):
     assert client.post("/api/v1/ai/chat", headers=headers, json={"messages": []}).status_code == 404
 
 
-def test_dashboard_can_open_each_connected_platform_with_saved_session(web):
+def test_dashboard_and_settings_link_to_each_connected_platform(web):
     client, _settings, db, owner = web
     login(client)
     with db.session() as session:
@@ -142,10 +142,11 @@ def test_dashboard_can_open_each_connected_platform_with_saved_session(web):
             PlatformConnection(owner_id=owner.id, platform="eeclass", auth_state="connected", generation=1),
         ])
 
-    page = client.get("/").text
-    assert page.count('data-action="open-platform"') == 2
-    assert 'data-platform="elearn"' in page
-    assert 'data-platform="eeclass"' in page
+    for path in ("/", "/settings/connections"):
+        page = client.get(path).text
+        for url in ("https://elearn.nthu.edu.tw/my/index.php", "https://eeclass.nthu.edu.tw/dashboard"):
+            assert f'href="{url}" target="_blank" rel="noopener noreferrer"' in page
+        assert 'data-action="open-platform"' not in page
 
 
 def test_language_setting_is_persisted_and_renders_english_ui(web):
@@ -166,7 +167,7 @@ def test_language_setting_is_persisted_and_renders_english_ui(web):
     assert '<html lang="en">' in page.text
     assert "Overview" in page.text
     assert "Platform status" in page.text
-    assert "Open with signed-in session" in page.text
+    assert "Open original platform" in page.text
     appearance = client.get("/settings/appearance").text
     assert "Appearance settings" in appearance
     assert 'name="locale" value="en" checked' in appearance
@@ -185,7 +186,7 @@ def test_course_source_selection_workflow(web):
         connection = PlatformConnection(owner_id=owner.id, platform="elearn", auth_state="connected", generation=1)
         group = CourseGroup(owner_id=owner.id, display_name="測試課程", term="115-1")
         session.add_all([connection, group]); session.flush()
-        source = CourseSource(owner_id=owner.id, connection_id=connection.id, remote_course_id="remote-1", title="測試課程 eLearn")
+        source = CourseSource(owner_id=owner.id, connection_id=connection.id, remote_course_id="remote-1", title="測試課程 eLearn", source_url="https://elearn.nthu.edu.tw/course/view.php?id=1")
         session.add(source); session.flush()
         selection = CourseSelection(owner_id=owner.id, group_id=group.id, source_id=source.id, selection_state="pending", preference_version=1)
         item = LearningItem(owner_id=owner.id, source_course_id=source.id, remote_item_id="item-1", kind="assignment", title="只有日期作業", due_date=__import__("datetime").date(2026, 11, 3), date_precision="date_only", source_url="https://elearn.nthu.edu.tw/course/item", remote_status="graded", remote_status_text="已繳交供評分", grade_text="92 / 100")
@@ -205,8 +206,11 @@ def test_course_source_selection_workflow(web):
     assert loaded["materials"][0]["title"] == "課程講義.pdf"
     assert loaded["grades"][0]["grade_text"] == "92 / 100"
     course_page = client.get(f"/courses/{group_id}").text
-    assert all(text in course_page for text in ("教材", "作業與測驗", "成績", "課程講義.pdf", "開啟／下載"))
-    assert 'data-target-url="https://elearn.nthu.edu.tw/mod/resource/view.php?id=9"' in course_page
+    assert all(text in course_page for text in ("教材", "作業與測驗", "成績", "課程講義.pdf", "預覽", "下載原檔"))
+    assert 'data-source-url="https://elearn.nthu.edu.tw/mod/resource/view.php?id=9"' in course_page
+    assert 'href="https://elearn.nthu.edu.tw/course/view.php?id=1" target="_blank" rel="noopener noreferrer"' in course_page
+    assert 'data-material-action="preview"' in course_page
+    assert '<dialog id="material-preview"' in course_page
     assert "開學公告" not in course_page and "只有日期作業" not in course_page
     assert 'href="#materials"' not in course_page
     landing = client.get(f"/courses/{group_id}", follow_redirects=False)
@@ -228,9 +232,7 @@ def test_course_source_selection_workflow(web):
 
     item_detail = client.get(f"/items/{item_id}").text
     assert "期限日期" in item_detail and "2026-11-03" in item_detail
-    assert 'data-action="open-platform"' in item_detail
-    assert 'data-platform="elearn"' in item_detail
-    assert 'data-target-url="https://elearn.nthu.edu.tw/course/item"' in item_detail
+    assert 'href="https://elearn.nthu.edu.tw/course/item" target="_blank" rel="noopener noreferrer"' in item_detail
     quiz_detail = client.get(f"/items/{quiz_id}").text
     assert "測驗關閉" in quiz_detail and "2026-10-06 09:30" in quiz_detail
     assert "測驗關閉時間" in client.get("/todos").text
@@ -566,53 +568,26 @@ def test_connection_copy_states_real_credential_and_sync_limits(web):
     assert "永久" not in page and "保證" not in page
 
 
-def test_managed_platform_open_route_is_csrf_protected_and_scoped(web, monkeypatch):
+def test_platform_links_work_without_connected_account(web):
+    client, _, db, owner = web
+    headers = login(client)
+    with db.session() as session:
+        session.query(PlatformConnection).filter_by(owner_id=owner.id).update({"auth_state": "not_connected"})
+    for path in ("/", "/settings/connections"):
+        assert 'href="https://eeclass.nthu.edu.tw/dashboard" target="_blank" rel="noopener noreferrer"' in client.get(path).text
+    for platform in ("eeclass", "elearn"):
+        assert client.post(f"/api/v1/connections/{platform}/open", headers=headers, json={}).status_code == 404
+
+
+def test_browser_cookie_handoff_routes_are_removed(web):
     client, *_ = web
     headers = login(client)
-    service = client.app.state.service
-    calls = []
-
-    async def opened(owner_id, platform, target_url):
-        calls.append((owner_id, platform, target_url))
-        return {"status": "opened", "platform": platform}
-
-    monkeypatch.setattr(service, "open_platform", opened)
-    assert client.post("/api/v1/connections/elearn/open", json={}).status_code == 403
-    response = client.post(
-        "/api/v1/connections/elearn/open", headers=headers,
-        json={"target_url": "https://elearn.nthu.edu.tw/course/view.php?id=1"},
-    )
-    assert response.status_code == 200
-    assert response.json()["data"]["status"] == "opened"
-    assert calls and calls[0][1:] == ("elearn", "https://elearn.nthu.edu.tw/course/view.php?id=1")
-
-
-def test_extension_handoff_is_short_lived_origin_bound_and_one_time(web, monkeypatch):
-    client, *_ = web
-    headers = login(client)
-    service = client.app.state.service
-
-    async def prepare(owner_id, platform, target_url):
-        return {"status": "ready", "platform": platform, "target_url": target_url or "https://elearn.nthu.edu.tw/my/index.php"}
-
-    async def export(owner_id, platform):
-        return [{"name": "MoodleSession", "value": "opaque", "domain": "elearn.nthu.edu.tw", "path": "/", "secure": True, "httpOnly": True}]
-
-    monkeypatch.setattr(service, "prepare_platform_handoff", prepare)
-    monkeypatch.setattr(service, "export_platform_cookies", export)
-    prepared = client.post("/api/v1/connections/elearn/extension-handoff", headers=headers, json={})
-    assert prepared.status_code == 200
-    token = prepared.json()["data"]["handoff_token"]
-    assert prepared.json()["data"]["extension_id"] == "amecmikkjicakbcboajnfmbhekmkpahk"
-
-    path = f"/api/v1/browser-extension/handoffs/{token}"
-    assert client.post(path).status_code == 403
-    extension_headers = {"Origin": "chrome-extension://amecmikkjicakbcboajnfmbhekmkpahk"}
-    consumed = client.post(path, headers=extension_headers)
-    assert consumed.status_code == 200
-    assert consumed.headers["access-control-allow-origin"] == extension_headers["Origin"]
-    assert consumed.json()["data"]["cookies"][0]["value"] == "opaque"
-    assert client.post(path, headers=extension_headers).status_code == 410
+    assert client.post("/api/v1/connections/elearn/extension-handoff", headers=headers, json={}).status_code == 404
+    path = "/api/v1/browser-extension/handoffs/unused"
+    for method in ("POST", "OPTIONS"):
+        response = client.request(method, path, headers={"Origin": "chrome-extension://amecmikkjicakbcboajnfmbhekmkpahk"})
+        assert response.status_code == 404
+        assert "access-control-allow-origin" not in response.headers
 
 
 def test_connection_captcha_copy_tracks_real_attempt_states(web, monkeypatch):
@@ -634,7 +609,7 @@ def test_javascript_sync_and_form_lifecycle_with_node():
     prelude = r'''
 const noticeNode={textContent:"",hidden:true,classList:{toggle(_n,v){noticeNode.error=v}},append(){}};
 const boxes={elearn:{children:[],replaceChildren(){this.children=[]},append(x){this.children.push(x)}},eeclass:{children:[],replaceChildren(){this.children=[]},append(x){this.children.push(x)}}};
-globalThis.document={body:{dataset:{}},querySelector(s){if(s==="#notice")return noticeNode;const m=s.match(/data-challenge-platform="([^"]+)/);return m?boxes[m[1]]:null},querySelectorAll(){return[]},addEventListener(){},createElement(tag){return{tag,textContent:"",classList:{add(){}},append(){},addEventListener(){},dataset:{}}},getElementById(){return null}};
+globalThis.document={currentScript:{src:"http://localhost/static/app.js"},body:{dataset:{}},querySelector(s){if(s==="#notice")return noticeNode;const m=s.match(/data-challenge-platform="([^"]+)/);return m?boxes[m[1]]:null},querySelectorAll(){return[]},addEventListener(){},createElement(tag){return{tag,textContent:"",classList:{add(){}},append(){},addEventListener(){},dataset:{}}},getElementById(){return null}};
 globalThis.sessionStorage={v:new Map(),setItem(k,v){this.v.set(k,v)},getItem(k){return this.v.get(k)||null},removeItem(k){this.v.delete(k)}};
 globalThis.location={search:"",reloads:0,reload(){this.reloads++}};globalThis.CSS={escape:x=>x};globalThis.confirm=()=>false;
 let replies=[],byPath={};globalThis.fetch=async path=>({ok:true,async json(){return{data:byPath[path]||replies.shift()}}});

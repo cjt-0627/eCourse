@@ -3,8 +3,11 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import mimetypes
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import time
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlparse, urlunparse
@@ -73,6 +76,69 @@ class DownloadedFile:
     filename: str
     content: bytes
     content_type: str
+
+
+class PreviewError(Exception):
+    def __init__(self, message: str, *, code: str = "preview_unsupported", status: int = 415):
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+
+def _convert_office(file: DownloadedFile, executable: str) -> DownloadedFile:
+    # Use fixed input names and an independent profile, never the user's running Office instance.
+    with tempfile.TemporaryDirectory(prefix="ecourse-preview-") as directory:
+        root = Path(directory).resolve()
+        source = root / ("source" + Path(file.filename).suffix.lower())
+        source.write_bytes(file.content)
+        # Docker runs the web process as root. Give the converter only its scratch directory.
+        identity = {}
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            import pwd
+            account = pwd.getpwnam("nobody")
+            os.chown(source, account.pw_uid, account.pw_gid)
+            os.chown(root, account.pw_uid, account.pw_gid)
+            identity = dict(user=account.pw_uid, group=account.pw_gid, extra_groups=[])
+        subprocess.run(
+            [
+                executable, f"-env:UserInstallation={(root / 'profile').as_uri()}",
+                "--headless", "--norestore", "--convert-to", "pdf", "--outdir", str(root), str(source),
+            ],
+            **identity, cwd=root, timeout=45, check=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={"HOME": str(root), "PATH": os.defpath, "TMPDIR": str(root)},
+        )
+        output = root / "source.pdf"
+        if output.is_symlink() or output.stat().st_size > MAX_SINGLE_FILE_BYTES:
+            raise PreviewError("轉換結果無法預覽，請下載原始檔案。")
+        data = output.read_bytes()
+        if not data.startswith(b"%PDF-"):
+            raise PreviewError("無法轉換這份教材，請下載原始檔案。")
+        return DownloadedFile(Path(file.filename).stem + ".pdf", data, "application/pdf")
+
+
+def _preview_file(file: DownloadedFile) -> DownloadedFile:
+    # Only serve known binary formats inline. Upstream MIME types and extensions can be misleading.
+    data = file.content
+    for signature, mime in (
+        (b"%PDF-", "application/pdf"), (b"\x89PNG\r\n\x1a\n", "image/png"),
+        (b"\xff\xd8\xff", "image/jpeg"), (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif"),
+    ):
+        if data.startswith(signature):
+            return DownloadedFile(file.filename, data, mime)
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return DownloadedFile(file.filename, data, "image/webp")
+    suffix = Path(file.filename).suffix.lower()
+    if ((suffix in {".pptx", ".docx"} and data.startswith(b"PK\x03\x04"))
+            or (suffix in {".ppt", ".doc"} and data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"))):
+        executable = os.environ.get("ECOURSE_SOFFICE_PATH", "")
+        if not os.path.isabs(executable):
+            raise PreviewError("伺服器尚未啟用 Office 預覽，請下載原始檔案。")
+        try:
+            return _convert_office(file, executable)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise PreviewError("無法轉換這份教材，請下載原始檔案。") from exc
+    raise PreviewError("目前無法預覽此格式，請下載檔案或在原平台開啟。")
 
 
 @dataclass
@@ -222,6 +288,20 @@ def _with_query_param(url: str, key: str, value: str) -> str:
     return urlunparse(parsed._replace(query=urlencode(params, doseq=True)))
 
 
+def _preview_candidates(urls: list[str]) -> list[str]:
+    """Keep the original fetch URL but count document identities, not controls."""
+    unique = {}
+    for url in urls:
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        for option in ("forcedownload", "download", "inline"):
+            if query.get(option) in (["0"], ["1"], [""], ["true"], ["false"]):
+                query.pop(option)
+        key = (parsed.netloc, parsed.path, parsed.params, urlencode(sorted(query.items()), doseq=True))
+        unique.setdefault(key, url)
+    return list(unique.values())
+
+
 def extract_elearn_file_urls(html: str, base_url: str) -> list[str]:
     soup = BeautifulSoup(html, "html.parser")
     found: list[str] = []
@@ -246,18 +326,21 @@ def extract_elearn_file_urls(html: str, base_url: str) -> list[str]:
     return found
 
 
-def extract_eeclass_file_urls(html: str, base_url: str) -> list[str]:
+def extract_eeclass_file_urls(html: str, base_url: str, *, preview: bool = False) -> list[str]:
     soup = BeautifulSoup(html, "html.parser")
     found: list[str] = []
     seen: set[str] = set()
 
-    def add(raw: str | None) -> None:
+    embedded: set[str] = set()
+    def add(raw: str | None, *, viewer: bool = False) -> None:
         if not raw:
             return
         target = urljoin(base_url, str(raw))
         parsed = urlparse(target)
         if parsed.scheme != "https" or parsed.hostname != EECLASS_HOST:
             return
+        if viewer:
+            embedded.add(target)
         if target not in seen:
             seen.add(target)
             found.append(target)
@@ -275,19 +358,29 @@ def extract_eeclass_file_urls(html: str, base_url: str) -> list[str]:
         path = parsed.path.lower()
         params = parse_qs(parsed.query)
         if params.get("file") and (node.name in {"iframe", "embed", "object"} or "viewer" in path):
-            add(urljoin(target, params["file"][0]))
+            add(urljoin(target, params["file"][0]), viewer=True)
             continue
         label = " ".join((node.get_text(" ", strip=True), str(node.get("title", "")), str(node.get("aria-label", ""))))
         explicit = (node.has_attr("download") or node.has_attr("data-download-url") or node.has_attr("data-pdf-url")
                     or node.get("type") == "application/pdf" or re.search(r"下載|下载|\bdownload\b", label, re.I))
-        attachment = any(marker in path for marker in ("/sys/read_attach.php", "/media/download", "/download/", "/attach/", "/sysdata/"))
-        if explicit or attachment or Path(path).suffix in _DOWNLOADABLE_EXTENSIONS:
-            add(target)
+        attachment = any(marker in path for marker in ("/sys/read_attach.php", "/media/download", "/filedownload/", "/download/", "/attach/", "/sysdata/"))
+        # eeclass embeds the PDF through an extensionless endpoint and also
+        # offers a separate original-file link for the same course material.
+        pdf_viewer = node.name in {"iframe", "embed", "object"} and (
+            path.endswith(".pdf") or node.get("type") == "application/pdf"
+            or path.rstrip("/") == "/share/pdfdownload"
+        )
+        if explicit or attachment or (preview and pdf_viewer) or Path(path).suffix in _DOWNLOADABLE_EXTENSIONS:
+            add(target, viewer=node.has_attr("data-pdf-url") or pdf_viewer)
 
+    # The inline viewer and the original attachment often have different URLs.
+    # Only prefer a unique embedded document. Keep all links for batch downloads.
+    if preview:
+        return _preview_candidates([url for url in found if url in embedded] or found)
     return found
 
 
-async def rendered_eeclass_links(context, url: str) -> list[str]:
+async def rendered_eeclass_links(context, url: str, *, preview: bool = False) -> list[str]:
     """Read links added by the document viewer after the initial HTML response."""
     page = await context.new_page()
 
@@ -305,11 +398,11 @@ async def rendered_eeclass_links(context, url: str) -> list[str]:
     for _ in range(12):
         if urlparse(page.url).netloc != EECLASS_HOST or "/service/oauth" in page.url:
             raise EeclassSessionExpired
-        links = extract_eeclass_file_urls(await page.content(), page.url)
-        if links:
+        links = extract_eeclass_file_urls(await page.content(), page.url, preview=preview)
+        if links and (not preview or len(links) == 1):
             return links
         await asyncio.sleep(.25)
-    return []
+    return links
 
 
 class MaterialDownloadManager:
@@ -329,6 +422,7 @@ class MaterialDownloadManager:
         self.chromium_sandbox = chromium_sandbox
         self._elearn_http_factory = elearn_http_factory or (lambda state: ElearnHttp(state, timeout=45.0))
         self._eeclass_http_factory = eeclass_http_factory or (lambda state: EeclassHttp(state, timeout=45.0))
+        self._preview_slots = asyncio.Semaphore(2)
         self._jobs: dict[str, DownloadJob] = {}
         self._tasks: dict[str, asyncio.Task] = {}
 
@@ -426,7 +520,7 @@ class MaterialDownloadManager:
             return None
         return Vault(self.secret_dir).unseal(envelope, platform=platform, account_id=owner_id, purpose="session")
 
-    async def _download_elearn_material(self, http: Any, material: SelectedMaterial) -> list[DownloadedFile]:
+    async def _download_elearn_material(self, http: Any, material: SelectedMaterial, *, preview: bool = False) -> list[DownloadedFile]:
         parsed = urlparse(material.source_url)
         if parsed.scheme != "https" or parsed.hostname != ELEARN_HOST:
             raise ValueError("非 eLearn 檔案連結")
@@ -445,9 +539,13 @@ class MaterialDownloadManager:
             body = page.select_one(".generalbox .no-overflow, #region-main .generalbox, [role=main], main")
             html = str(body) if body else html
         file_urls = extract_elearn_file_urls(html, final_url)
+        if preview:
+            file_urls = _preview_candidates(file_urls)
         if not file_urls:
             raise ValueError("找不到可直接下載的檔案")
 
+        if preview and len(file_urls) > 1:
+            raise PreviewError("這份教材含多個檔案，請下載整份教材。")
         files: list[DownloadedFile] = []
         for file_url in file_urls[:20]:
             f_content, f_type, f_disp, f_final = await http.get_resource(file_url, max_bytes=MAX_SINGLE_FILE_BYTES)
@@ -457,7 +555,7 @@ class MaterialDownloadManager:
             raise ValueError("找不到可直接下載的檔案")
         return files
 
-    async def _download_eeclass_material(self, http: Any, material: SelectedMaterial, render=None) -> list[DownloadedFile]:
+    async def _download_eeclass_material(self, http: Any, material: SelectedMaterial, render=None, *, preview: bool = False) -> list[DownloadedFile]:
         parsed = urlparse(material.source_url)
         if parsed.scheme != "https" or parsed.hostname != EECLASS_HOST:
             raise ValueError("非 eeclass 檔案連結")
@@ -467,12 +565,20 @@ class MaterialDownloadManager:
             return [DownloadedFile(resolve_filename(material.title, disposition, final_url, content_type), content, content_type)]
 
         html = content.decode("utf-8", errors="replace")
-        file_urls = extract_eeclass_file_urls(html, final_url)
-        if not file_urls and render and parsed.path.startswith("/media/doc/"):
-            file_urls = await render(material)
+        file_urls = extract_eeclass_file_urls(html, final_url, preview=preview)
+        ambiguous = preview and len(file_urls) > 1 and not all(
+            urlparse(url).path.lower().endswith(".pdf") for url in file_urls
+        )
+        if render and parsed.path.startswith("/media/doc/") and (not file_urls or ambiguous):
+            # The initial HTML can contain a download menu before the PDF viewer mounts.
+            rendered = await render(material)
+            if rendered:
+                file_urls = rendered
         if not file_urls:
             raise ValueError("eeclass 頁面沒有可辨識的檔案連結，請開啟原教材查看下載選項")
 
+        if preview and len(file_urls) > 1:
+            raise PreviewError("這份教材含多個檔案，請下載整份教材。")
         files: list[DownloadedFile] = []
         for file_url in file_urls[:20]:
             f_content, f_type, f_disp, f_final = await http.get_resource(file_url, max_bytes=MAX_SINGLE_FILE_BYTES)
@@ -481,6 +587,63 @@ class MaterialDownloadManager:
         if not files:
             raise ValueError("此教材未提供可直接下載的檔案")
         return files
+
+    def _material_client(self, owner_id: str, material: SelectedMaterial) -> Any:
+        state = self._load_session_state(material.connection_id, material.platform, owner_id)
+        if not state:
+            return None
+        if material.platform == "elearn":
+            return self._elearn_http_factory(state)
+        if material.platform == "eeclass":
+            return self._eeclass_http_factory(state)
+        return None
+
+    async def _render_links(self, browser, material, owner_id, *, preview=False):
+        state = self._load_session_state(material.connection_id, "eeclass", owner_id)
+        if not state:
+            raise EeclassSessionExpired
+        try:
+            context = await browser.new_context(storage_state=state, service_workers="block", accept_downloads=False)
+            try:
+                return await rendered_eeclass_links(context, material.source_url, preview=preview)
+            finally:
+                await context.close()
+        except BrowserError as exc:
+            raise EeclassNeedsBrowser from exc
+
+    async def preview(self, owner_id: str, course_id: str, material_id: str) -> DownloadedFile:
+        async with self._preview_slots:
+            _, materials = self.load_selected_materials(owner_id, course_id, [material_id])
+            material = materials[0]
+            client = self._material_client(owner_id, material)
+            try:
+                if client is None or not getattr(client, "usable", True):
+                    raise PreviewError("請先連接課程平台。", code="session_expired", status=409)
+                if material.platform == "elearn":
+                    files = await self._download_elearn_material(client, material, preview=True)
+                else:
+                    async def render(item):
+                        from .worker import LazyBrowser
+
+                        browser = LazyBrowser(chromium_sandbox=self.chromium_sandbox)
+                        try:
+                            return await self._render_links(browser, item, owner_id, preview=True)
+                        finally:
+                            await browser.close()
+
+                    files = await self._download_eeclass_material(client, material, render, preview=True)
+            except (ElearnSessionExpired, EeclassSessionExpired) as exc:
+                raise PreviewError("平台登入已過期，請重新連接。", code="session_expired", status=409) from exc
+            except (ElearnFileTooLarge, EeclassFileTooLarge) as exc:
+                raise PreviewError("教材超過 100 MB，請在原平台開啟。", status=413) from exc
+            except (ElearnUpstreamTimeout, EeclassUpstreamTimeout, EeclassRateLimited) as exc:
+                raise PreviewError("校方平台暫時無法回應，請稍後再試。", code="preview_failed", status=503) from exc
+            except (ElearnNeedsBrowser, EeclassNeedsBrowser, ValueError) as exc:
+                raise PreviewError("此教材無法直接預覽，請在原平台開啟。") from exc
+            finally:
+                if client is not None:
+                    await client.aclose()
+            return await asyncio.to_thread(_preview_file, files[0])
 
     async def _run_job(self, job: DownloadJob, materials: list[SelectedMaterial]) -> None:
         from .worker import LazyBrowser
@@ -491,17 +654,7 @@ class MaterialDownloadManager:
 
         async def render(material):
             async with render_slots:
-                state = self._load_session_state(material.connection_id, "eeclass", job.owner_id)
-                if not state:
-                    raise EeclassSessionExpired
-                try:
-                    context = await browser.new_context(storage_state=state, service_workers="block", accept_downloads=False)
-                    try:
-                        return await rendered_eeclass_links(context, material.source_url)
-                    finally:
-                        await context.close()
-                except BrowserError as exc:
-                    raise EeclassNeedsBrowser from exc
+                return await self._render_links(browser, material, job.owner_id)
 
         try:
             # Initialize one HTTP client per (platform, connection_id)
@@ -509,16 +662,7 @@ class MaterialDownloadManager:
                 key = (material.platform, material.connection_id)
                 if key in clients:
                     continue
-                storage_state = self._load_session_state(material.connection_id, material.platform, job.owner_id)
-                if not storage_state:
-                    clients[key] = None
-                    continue
-                if material.platform == "elearn":
-                    client = self._elearn_http_factory(storage_state)
-                elif material.platform == "eeclass":
-                    client = self._eeclass_http_factory(storage_state)
-                else:
-                    client = None
+                client = self._material_client(job.owner_id, material)
                 clients[key] = client if (client is not None and getattr(client, "usable", True)) else None
 
             semaphore = asyncio.Semaphore(MAX_CONCURRENT_DOWNLOADS)

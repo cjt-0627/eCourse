@@ -36,19 +36,21 @@
         <p>{{ t('點進任一門課，就能在同一個頁面切換查看教材、作業與測驗、成績及公告，不用再到各平台一層層找。') }}</p>
       </section>
 
-      <section class="tour-slide" data-title="{{ t('使用已登入狀態開啟原網站') }}">
+      {% if not demo %}
+      <section class="tour-slide" data-title="{{ t('開啟校方網站') }}">
         <div class="tour-stage" aria-hidden="true">
           <div class="mk-window mk-open">
             <div class="mk-head">{{ t('平台狀態') }}</div>
-            <div class="mk-row"><span>eeclass</span><button class="mk-btn" tabindex="-1" type="button">{{ t('使用已登入狀態開啟') }}</button></div>
-            <div class="mk-browser"><small>eeclass.nthu.edu.tw</small><strong>{{ t('已登入') }}</strong></div>
+            <div class="mk-row"><span>eeclass</span><button class="mk-btn" tabindex="-1" type="button">{{ t('前往原平台') }}</button></div>
+            <div class="mk-browser"><small>eeclass.nthu.edu.tw</small><strong>{{ t('開啟校方網站') }}</strong></div>
             <i class="mk-cursor c-open"></i>
           </div>
         </div>
-        <h2>{{ t('使用已登入狀態開啟原網站') }}</h2>
-        <p>{{ t('在「總覽」的平台狀態，或教材與作業頁面按一下「使用已登入狀態開啟」，就能直接開啟已登入的 eLearn 或 eeclass，不必重打帳密與驗證碼。') }}</p>
+        <h2>{{ t('開啟校方網站') }}</h2>
+        <p>{{ t('點選「前往原平台」會在新分頁開啟 eLearn 或 eeclass。如果瀏覽器尚未登入該平台，請依校方提示登入。') }}</p>
       </section>
 
+      {% endif %}
       <section class="tour-slide" data-title="{{ t('待辦：所有作業與考試一覽') }}">
         <div class="tour-stage" aria-hidden="true">
           <div class="mk-window">
@@ -62,6 +64,7 @@
         <p>{{ t('eLearn 與 eeclass 的作業與測驗都會彙整在「待辦」，依期限排序並自動標記繳交狀態；也可依課程篩選，或點右上角「新增考試／事件」自行記錄。') }}</p>
       </section>
 
+      {% if not demo %}
       <section class="tour-slide" data-title="{{ t('學校改密碼時，到「設定」更新帳密') }}">
         <div class="tour-stage" aria-hidden="true">
           <div class="mk-window mk-creds">
@@ -79,6 +82,7 @@
         <p>{{ t('學校會定期要求更換密碼。改完校務密碼後，請到左側「設定 → 連接」重新輸入校務帳密並按「更新並重新連接」，即可繼續自動同步。') }}</p>
       </section>
 
+      {% endif %}
       <section class="tour-slide" data-title="{{ t('平台異常時，到「設定」按「重試」') }}">
         <div class="tour-stage" aria-hidden="true">
           <div class="mk-window">
