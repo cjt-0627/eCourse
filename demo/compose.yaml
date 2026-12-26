@@ -8,6 +8,7 @@ x-env: &env
   ECOURSE_DATA_DIR: /var/lib/ecourse/data
   ECOURSE_SECRET_DIR: /var/lib/ecourse/secrets
   ECOURSE_RUNTIME_DIR: /run/ecourse
+  ECOURSE_SCHOOL_BUDGET: /school-budget/requests.sqlite3
   ECOURSE_CHROMIUM_SANDBOX: "false"
 x-app: &app
   image: ecourse-local:demo
@@ -17,6 +18,7 @@ x-app: &app
   volumes:
     - keys:/var/lib/ecourse/secrets
     - runtime:/run/ecourse
+    - ${ECOURSE_RATE_DIR:-../data/school-budget}:/school-budget
   entrypoint: ["/bin/sh","-ec",'umask 077; mkdir -p /var/lib/ecourse/data; chmod 700 /var/lib/ecourse/data /var/lib/ecourse/secrets /run/ecourse; exec "$$@"',"--"]
   depends_on:
     bootstrap:
@@ -59,6 +61,7 @@ services:
     volumes:
       - keys:/var/lib/ecourse/secrets
       - runtime:/run/ecourse
+      - ${ECOURSE_RATE_DIR:-../data/school-budget}:/school-budget
       - ./admin-socket:/admin-socket
       - admin-data:/admin-data
     ports: ["127.0.0.1:8876:8765"]

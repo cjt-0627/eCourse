@@ -7,6 +7,7 @@ renders never wait on the network.
 """
 from __future__ import annotations
 
+from ecourse.school_limit import sync_hooks
 import json
 import logging
 import os
@@ -92,7 +93,8 @@ class CourseCatalog:
 
     @staticmethod
     def _download(url: str) -> list[dict[str, Any]]:
-        response = httpx.get(url, timeout=60, follow_redirects=True)
+        with httpx.Client(event_hooks=sync_hooks(), timeout=60, follow_redirects=True) as client:
+            response = client.get(url)
         response.raise_for_status()
         return response.json()
 

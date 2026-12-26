@@ -10,6 +10,7 @@ browser path.  This module never tries to get past such a challenge.
 """
 from __future__ import annotations
 
+from ecourse.school_limit import hooks
 import asyncio
 import hashlib
 import time
@@ -165,6 +166,7 @@ class EeclassHttp:
         self.usable = count > 0
         self.fingerprint = fingerprint.hexdigest()[:16]
         self._client = httpx.AsyncClient(
+            event_hooks=hooks(),
             cookies=jar, transport=transport, timeout=timeout, follow_redirects=True,
             limits=httpx.Limits(max_connections=16, max_keepalive_connections=10),
             headers={"User-Agent": USER_AGENT, "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8", "Accept": "text/html,application/xhtml+xml"},

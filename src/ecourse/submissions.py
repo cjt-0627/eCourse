@@ -1,6 +1,7 @@
 """User-confirmed, first-time text and file submissions via the platforms' own forms."""
 from __future__ import annotations
 
+from ecourse.school_limit import protect_context
 import asyncio
 import logging
 import mimetypes
@@ -291,7 +292,7 @@ async def submit_file(platform, url, state, remote_id, name, content, sandbox, t
 
     async def official_only(route):
         if route.request.url.startswith(origin + "/"):
-            await route.continue_()
+            await route.fallback()
         else:
             await route.abort()
 
@@ -300,6 +301,7 @@ async def submit_file(platform, url, state, remote_id, name, content, sandbox, t
         browser = await playwright.chromium.launch(chromium_sandbox=sandbox)
         try:
             context = await browser.new_context(storage_state=state, service_workers="block", accept_downloads=False)
+            await protect_context(context)
             await context.route("**/*", official_only)
             page = await context.new_page()
             page.set_default_timeout(12000)

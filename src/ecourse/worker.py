@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ecourse.school_limit import protect_context
 import asyncio
 import fcntl
 import hashlib
@@ -1249,7 +1250,12 @@ class LazyBrowser:
     async def new_context(self, **kwargs):
         async with self._lock:
             browser = await self._ensure_browser()
-            context = await browser.new_context(**kwargs)
+            context = await browser.new_context(service_workers="block", **kwargs)
+            try:
+                await protect_context(context)
+            except BaseException:
+                await context.close()
+                raise
             self._active_contexts += 1
             return _TrackedContext(context, self._on_context_closed)
 

@@ -15,6 +15,7 @@ back to the browser path.
 """
 from __future__ import annotations
 
+from ecourse.school_limit import hooks
 import asyncio
 import hashlib
 import json
@@ -234,6 +235,7 @@ class ElearnHttp:
         self._challenge_lock = asyncio.Lock()
         self._challenge_epoch = 0
         self._client = httpx.AsyncClient(
+            event_hooks=hooks(),
             cookies=jar,
             transport=transport,
             timeout=timeout,
