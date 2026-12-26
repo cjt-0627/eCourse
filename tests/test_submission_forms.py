@@ -157,7 +157,7 @@ def test_submission_form(platform, scenario):
     asyncio.run(_exercise_form(platform, scenario))
 
 
-@pytest.mark.parametrize("scenario", ["submitted", "existing", "wrong_id", "wrong_receipt", "wrong_assignment", "multi", "missing_file", "too_large", "only_files"])
+@pytest.mark.parametrize("scenario", ["submitted", "draft", "existing", "wrong_id", "wrong_receipt", "wrong_assignment", "multi", "missing_file", "too_large", "only_files", "delayed_receipt"])
 def test_eeclass_modal(scenario, tmp_path):
     asyncio.run(_modal_scenario(scenario, tmp_path))
 
@@ -165,15 +165,16 @@ def test_eeclass_modal(scenario, tmp_path):
 async def _modal_scenario(scenario, tmp_path):
     answer = '第一行 <b>測試</b>\n第二行 & 內容'
     files = []
-    if scenario in ("multi", "missing_file", "too_large", "only_files"):
+    if scenario in ("multi", "missing_file", "too_large", "only_files", "delayed_receipt"):
         files = [tmp_path / "one.pdf", tmp_path / "two.txt"]
         for path in files:
             path.write_bytes(b"test")
         if scenario == "too_large":
             files[1].write_bytes(bytes(1025))
-        if scenario == "only_files":
+        if scenario in ("only_files", "delayed_receipt"):
             answer = ""
     sends = []
+    reads = []
     report_url = "https://eeclass.nthu.edu.tw/homework/report/987/?view=personal"
     editor_url = "https://eeclass.nthu.edu.tw/homework/editReport/?homeworkId=" + ("999" if scenario == "wrong_id" else "123")
 
@@ -185,6 +186,9 @@ async def _modal_scenario(scenario, tmp_path):
                    data-target="#lgIframeModalId" onclick="event.preventDefault();document.querySelector('iframe').src=this.dataset.url">交作業</a>
                 <div id="lgIframeModalId"><iframe class="fs-modal-iframe"></iframe></div></main>"""
             if sends:
+                assert request.method == "GET"
+                reads.append(request.url)
+            if sends and (scenario != "delayed_receipt" or len(reads) > 1):
                 html = f'<main id="page-main"><a class="btn-primary" href="{report_url}">查看作業</a></main>'
         elif request.url == editor_url:
             initial = "已有文字" if scenario == "existing" else ""
@@ -208,7 +212,10 @@ async def _modal_scenario(scenario, tmp_path):
             from urllib.parse import parse_qs
             sends.append(parse_qs(request.post_data, keep_blank_values=True)["content"][0])
             html = "<script>parent.document.querySelector('#lgIframeModalId').hidden=true</script>"
+            if scenario == "delayed_receipt":
+                html = "<p>Saved</p>"
         elif request.url == report_url:
+            assert request.method == "GET"
             receipt = "其他答案" if scenario == "wrong_receipt" else sends[0]
             returned = files[:1] if scenario == "missing_file" else files
             links = "".join(f'<a>{path.name}</a>' for path in reversed(returned))
@@ -217,6 +224,9 @@ async def _modal_scenario(scenario, tmp_path):
               <div class="alert">此作業已繳交</div><div class="fs-media-content">
                 <div class="app-homework_report-xbox_doc"><div class="fs-block-body">{receipt}</div></div>
               </div><div class="attachment">{links}</div></main>"""
+            if scenario == "draft":
+                html = html.replace('<div class="alert">此作業已繳交</div>',
+                                    '<div class="app-homework_report-xbox_alert"><div class="alert">作業編輯中，尚未繳交</div></div>')
         else:
             return await route.abort()
         await route.fulfill(content_type="text/html; charset=utf-8", body=html)
@@ -224,11 +234,14 @@ async def _modal_scenario(scenario, tmp_path):
     async with async_playwright() as driver:
         browser = await driver.chromium.launch()
         try:
-            page = await browser.new_page(offline=True)
-            await page.route("**/*", route_handler)
+            context = await browser.new_context(offline=True)
+            page = await context.new_page()
+            await page.context.route("**/*", route_handler)
             page.set_default_timeout(3500)
             await page.goto(EECLASS)
-            if scenario in ("submitted", "multi", "only_files"):
+            if scenario == "draft":
+                assert await _eeclass(page, EECLASS, files, answer) == "draft"
+            elif scenario in ("submitted", "multi", "only_files", "delayed_receipt"):
                 assert await _eeclass(page, EECLASS, files, answer) == "submitted"
             else:
                 with pytest.raises(SubmissionError):
@@ -237,6 +250,7 @@ async def _modal_scenario(scenario, tmp_path):
                 assert not sends
             elif not answer:
                 assert sends == [""]
+                assert len(reads) == (2 if scenario == "delayed_receipt" else 1)
             else:
                 assert len(sends) == 1 and "&lt;b&gt;" in sends[0] and "第二行" in sends[0]
         finally:

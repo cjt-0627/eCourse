@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import threading
 import json
 import math
@@ -371,6 +372,11 @@ def create_app(settings=None) -> FastAPI:
             response = _error(request, 403, "demo_restricted", "展示版不提供更換校務帳號。")
         else:
             response = await call_next(request)
+        if request.method == "POST" and request.url.path.rstrip("/").endswith("/submission") and response.status_code >= 400:
+            # Correlate failures without logging user-controlled IDs, filenames or URLs.
+            reference = secrets.token_hex(6)
+            response.headers["X-Submission-Ref"] = reference
+            logging.getLogger(__name__).warning("submission rejected status=%d ref=%s", response.status_code, reference)
         response.headers["X-Request-ID"] = request.state.request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"

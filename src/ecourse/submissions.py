@@ -13,11 +13,11 @@ import re
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
-from playwright.async_api import async_playwright
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
 from sqlalchemy import select
 
 from ecourse.adapters.base import AdapterStatus
-from ecourse.adapters.eeclass import EeclassAdapter
+from ecourse.adapters.eeclass import REPORT_DRAFT, EeclassAdapter
 from ecourse.adapters.elearn import ElearnAdapter
 from ecourse.db import models as m
 from ecourse.platforms import PLATFORM_HOST
@@ -298,24 +298,66 @@ async def _eeclass_modal(page, url, entry, file, text):
     _stage.set("送出作業")
     await submit.click()
     _stage.set("核對校方回執")
-    await modal.wait_for(state="hidden")
-    await page.goto(url, wait_until="domcontentloaded")
-    if page.url.rstrip("/") != url.rstrip("/"):
+    # The editor may stay open even after eeclass has saved the report.
+    # Never navigate the submitting tab away from an in-flight POST.
+    try:
+        await modal.wait_for(state="hidden", timeout=2000)
+    except PlaywrightTimeoutError:
+        pass
+    return await _read_eeclass_receipt(page.context, url, file, text)
+
+
+async def _read_eeclass_receipt(context, url, file, text):
+    async def documents_only(route):
+        request = route.request
+        if request.method == "GET" and request.resource_type == "document" and request.frame.parent_frame is None:
+            await route.fallback()  # Keep the official-host and school rate-limit handlers.
+        else:
+            await route.abort()
+
+    receipt = await context.new_page()
+    try:
+        await receipt.route("**/*", documents_only)
+        receipt.set_default_navigation_timeout(15000)
+        for delay in (0, 2, 5):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                result = await _read_eeclass_report(receipt, url, file, text)
+            except PlaywrightTimeoutError:
+                continue
+            if result:
+                return result
         raise SubmissionError(UNCERTAIN)
-    report_link = page.locator('#page-main a[href*="/homework/report/"].btn-primary')
-    await report_link.wait_for()
-    # eeclass gives the personal report its own ID and may append a query.
-    # Follow the school's link, then verify its explicit assignment breadcrumb.
-    report = urljoin(url, await report_link.get_attribute("href") or "")
+    finally:
+        await receipt.close()
+
+
+async def _read_eeclass_report(page, url, file, text):
+    response = await page.goto(url, wait_until="domcontentloaded")
+    if not response or not response.ok or page.url.rstrip("/") != url.rstrip("/"):
+        raise SubmissionError(UNCERTAIN)
+    link = page.locator('#page-main a[href*="/homework/report/"].btn-primary')
+    if not await link.count():
+        return None
+    if await link.count() != 1:
+        raise SubmissionError(UNCERTAIN)
+    report = urljoin(url, await link.get_attribute("href") or "")
     if not _report_path(report):
         raise SubmissionError(UNCERTAIN)
-    await page.goto(report, wait_until="domcontentloaded")
+    response = await page.goto(report, wait_until="domcontentloaded")
+    if not response or not response.ok or _report_path(page.url) != _report_path(report):
+        raise SubmissionError(UNCERTAIN)
     main = page.locator("#page-main")
     assignment = urlsplit(url).path.rstrip("/")
     if not await main.locator(f'a[href="{assignment}"], a[href="{assignment}/"]').count():
         raise SubmissionError(UNCERTAIN)
-    await main.locator(".alert", has_text=re.compile(r"此作業已繳交|Assignment has been submitted", re.I)).wait_for()
-    return await _verify_eeclass(page, main, report, file, text)
+    submitted = main.locator(".alert", has_text=re.compile(r"此作業已繳交|Assignment has been submitted", re.I))
+    draft = main.locator(".app-homework_report-xbox_alert .alert", has_text=REPORT_DRAFT)
+    if not await submitted.count() and not await draft.count():
+        return None
+    result = await _verify_eeclass(page, main, report, file, text)
+    return "draft" if await draft.count() else result
 
 
 async def _eeclass(page, url, file, text=""):
@@ -481,7 +523,9 @@ class Submissions:
                     return await submit_file(platform, url, state, remote_id, [], self.sandbox, rules_only=True)
             text = ""
             files = []
-            budget = (95 if request.app.state.settings.demo else 300) * 1024 * 1024
+            _stage.set("檢查作業內容與附件")
+            # Older personal deployments predate the demo setting.
+            budget = (95 if getattr(request.app.state.settings, "demo", False) else 300) * 1024 * 1024
             if multipart:
                 if int(request.headers.get("content-length", 0)) > budget + 131072:
                     raise SubmissionError("附件總大小超過上限，尚未送出。")

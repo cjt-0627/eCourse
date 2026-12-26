@@ -114,6 +114,7 @@ def test_submission_timeout_stage(upload, monkeypatch, stage, retry, caplog):
     response = client.post(f"/api/v1/items/{item_id}/submission", headers=headers, content=b"x")
     assert response.status_code == 409
     assert response.json()["retryable"] is retry
+    assert response.headers["x-submission-ref"] in caplog.text
     assert stage in response.json()["message"]
     assert "private text" not in caplog.text + response.text
 
@@ -190,3 +191,20 @@ def test_elearn_validates_all_files_before_upload(tmp_path):
             submissions._check_elearn(rules | override, paths, "")
     with pytest.raises(submissions.SubmissionError):
         submissions._check_elearn(rules, paths, "text")
+
+
+def test_personal_upload_without_demo_setting(upload, monkeypatch):
+    from types import SimpleNamespace
+
+    client, _, item_id, headers = upload
+    monkeypatch.setattr(client.app.state, "settings", SimpleNamespace())
+
+    async def submit(platform, url, state, remote_id, files, sandbox, text):
+        assert [f.read_bytes() for f in files] == [b"payload"]
+        return "submitted"
+
+    monkeypatch.setattr(submissions, "submit_file", submit)
+    response = client.post(f"/api/v1/items/{item_id}/submission", headers=headers,
+                           files={"file": ("answer.pdf", b"payload")})
+    assert response.status_code == 200
+    assert response.json()["data"]["filenames"] == ["answer.pdf"]
