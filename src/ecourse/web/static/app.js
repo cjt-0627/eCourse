@@ -1029,7 +1029,7 @@ function bindPage() {
       const alternate = preview.querySelector("[data-preview-alternate]");
       const cache = new Map();
       let cachedBytes = 0;
-      let useEmbedPDF = false;
+      let useEmbedPDF = true;
 
       // Keep only recent PDFs in this course view, never in persistent storage.
       function remember(url, blob) {
