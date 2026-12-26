@@ -5,7 +5,7 @@ const editor = ref()
 const appearance = document.documentElement.lang === 'en' ? 'Customize theme' : '自訂主題'
 
 defineProps({ active: String })
-const { destinations, name, label, tutorial, logout } = document.getElementById('navigation').dataset
+const { destinations, name, label, tutorial, logout, mark } = document.getElementById('navigation').dataset
 const icons = {
   dashboard: 'i-lucide-layout-dashboard',
   todos: 'i-lucide-list-checks',
@@ -19,7 +19,7 @@ const links = JSON.parse(destinations).map(([key, href, title]) => ({
 </script>
 
 <template>
-  <a class="brand" aria-label="eCourse" href="/"><svg class="mark" viewBox="3.35 3.35 17.3 17.3" aria-hidden="true"><path d="M4.5 12h15a7.5 7.5 0 1 0-2.2 5.3M12 12v7.5"/></svg><b>Course</b></a>
+  <a class="brand" aria-label="eCourse" href="/"><img v-if="mark" class="mark" :src="mark" alt=""><svg v-else class="mark" viewBox="3.35 3.35 17.3 17.3" aria-hidden="true"><path d="M4.5 12h15a7.5 7.5 0 1 0-2.2 5.3M12 12v7.5"/></svg><b>Course</b></a>
   <nav class="destinations" :aria-label="label">
     <UButton
       v-for="link in links" :key="link.key" :href="link.href"

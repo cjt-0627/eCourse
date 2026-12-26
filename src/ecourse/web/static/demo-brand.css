@@ -1,0 +1,23 @@
+/* Keep the book-spine mark and wordmark together, independent of theme color. */
+:root body :is(.login-card, #navigation) a.brand {
+  color: #000;
+}
+:root.dark :is(.login-card, #navigation) a.brand {
+  background: #fff;
+  border-radius: .4rem;
+  padding: .12em .3em;
+  width: fit-content;
+}
+.login-privacy { margin-top: 1rem; font-size: .82rem; color: var(--muted); }
+.login-privacy summary { cursor: pointer; }
+.login-privacy p { margin: .5rem 0 0; line-height: 1.65; }
+
+/* The 20-unit viewport includes padding outside the 17.5-unit ink box. */
+.brand img.mark {
+  flex: none;
+  width: .72em;
+  height: .72em;
+  margin-inline: -.045em -.025em;
+  position: relative;
+  top: .045em;
+}

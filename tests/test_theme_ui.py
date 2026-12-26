@@ -326,3 +326,59 @@ def test_theme_persistence_and_same_tab_navigation():
         assert len(pdf_requests) == 2
         assert not errors
         browser.close()
+
+
+@pytest.mark.skipif(not (WEB / "static/ui/app.js").exists(), reason="Build frontend before browser tests")
+def test_demo_brand_and_login_copy():
+    templates = Environment(loader=FileSystemLoader(WEB / "templates"), autoescape=True)
+    templates.filters.update(taipei=str, exp_progress=lambda percent, done: 0)
+    login = templates.get_template("login.html")
+    assert "demo-brand.css" not in login.render(initialized=True, demo=False)
+    pages = {
+        "/login": login.render(initialized=True, demo=True),
+        "/": templates.get_template("dashboard.html").render(
+            demo=True, user={"login_name": "Student"}, data={}, locale="zh-Hant", active="dashboard",
+            first_run={"tutorial_completed": True, "done": True}, t=lambda label: label,
+        ),
+    }
+
+    def serve(route):
+        path = urlsplit(route.request.url).path
+        if path.startswith("/static/"):
+            return route.fulfill(path=WEB / path[1:])
+        return route.fulfill(content_type="text/html", body=pages[path])
+
+    with sync_playwright() as driver:
+        if not Path(driver.chromium.executable_path).exists():
+            pytest.skip("Install Playwright Chromium for browser tests")
+        browser = driver.chromium.launch()
+        page = browser.new_page()
+        page.route("**/*", serve)
+        for path in pages:
+            page.goto("http://localhost" + path)
+            page.wait_for_selector("html.workspace-ready")
+            if path == "/login":
+                assert "Demo" not in page.locator("body").inner_text()
+                assert page.locator(".login-privacy p").is_hidden()
+                page.locator(".login-privacy summary").click()
+                assert page.locator(".login-privacy p").is_visible()
+            for dark in (False, True):
+                page.evaluate("dark => document.documentElement.classList.toggle('dark', dark)", dark)
+                assert page.locator(".brand b").evaluate("el => getComputedStyle(el).color") == "rgb(0, 0, 0)"
+                # Render the actual vector and check for ink touching any edge.
+                margin = page.locator(".brand img.mark").evaluate("""async img => {
+                    await img.decode()
+                    const ctx = document.createElement('canvas').getContext('2d')
+                    ctx.canvas.width = ctx.canvas.height = 160
+                    ctx.drawImage(img, 0, 0, 160, 160)
+                    const {data} = ctx.getImageData(0, 0, 160, 160)
+                    let edge = 80
+                    for (let i = 0; i < data.length; i += 4) {
+                        if (!data[i+3] || data[i] || data[i+1] || data[i+2]) continue
+                        const x = i / 4 % 160, y = Math.floor(i / 640)
+                        edge = Math.min(edge, x, y, 159 - x, 159 - y)
+                    }
+                    return edge
+                }""")
+                assert 8 <= margin <= 12
+        browser.close()

@@ -6,11 +6,12 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>{{ title }} · eCourse</title>
-  <link rel="icon" type="image/svg+xml" href="{{ static_prefix|default('/static') }}/logo.svg">
+  <link rel="icon" type="image/svg+xml" href="{{ static_prefix|default('/static') }}/{{ 'logo-black.svg' if demo else 'logo.svg' }}">
   <script src="{{ static_prefix|default('/static') }}/theme.js"></script><link rel="stylesheet" href="{{ static_prefix|default('/static') }}/app.css">
   <link rel="stylesheet" href="{{ static_prefix|default('/static') }}/components.css">
   <link rel="stylesheet" href="{{ static_prefix|default('/static') }}/onboarding.css">
   <link rel="stylesheet" href="{{ static_prefix|default('/static') }}/ui/app.css">
+  {% if demo %}<link rel="stylesheet" href="{{ static_prefix|default('/static') }}/demo-brand.css">{% endif %}
   <script src="{{ static_prefix|default('/static') }}/ui/app.js" defer></script>
 </head>
 <body data-csrf="{{ csrf_token }}" data-locale="{{ locale }}">
@@ -22,10 +23,10 @@
       ('grades', '/grades', t('成績')),
       ('settings', '/settings/connections', t('設定'))
     ] %}
-    <aside id="navigation" data-destinations='{{ destinations|tojson }}' data-active="{{ active }}"
+    <aside id="navigation" {% if demo %}data-mark="{{ static_prefix|default('/static') }}/logo-black.svg#mark"{% endif %} data-destinations='{{ destinations|tojson }}' data-active="{{ active }}"
            data-name="{{ user.login_name }}" data-label="{{ t('主要導覽') }}"
            data-tutorial="{{ t('使用教學') }}" data-logout="{{ t('登出') }}">
-      <a class="brand" href="/"><svg class="mark" viewBox="3.35 3.35 17.3 17.3" aria-hidden="true"><path d="M4.5 12h15a7.5 7.5 0 1 0-2.2 5.3M12 12v7.5"/></svg><b>Course</b></a>
+      <a class="brand" aria-label="eCourse" href="/">{% if demo %}<img class="mark" alt="" src="{{ static_prefix|default('/static') }}/logo-black.svg#mark">{% else %}<svg class="mark" viewBox="3.35 3.35 17.3 17.3" aria-hidden="true"><path d="M4.5 12h15a7.5 7.5 0 1 0-2.2 5.3M12 12v7.5"/></svg>{% endif %}<b>Course</b></a>
       <nav aria-label="{{ t('主要導覽') }}">
         {% for key, href, label in destinations %}
         <a class="{{ 'active' if active == key }}" href="{{ href }}">{{ label }}</a>
