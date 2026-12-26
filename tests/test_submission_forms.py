@@ -157,7 +157,7 @@ def test_submission_form(platform, scenario):
     asyncio.run(_exercise_form(platform, scenario))
 
 
-@pytest.mark.parametrize("scenario", ["submitted", "draft", "existing", "wrong_id", "wrong_receipt", "wrong_assignment", "multi", "missing_file", "too_large", "only_files", "delayed_receipt"])
+@pytest.mark.parametrize("scenario", ["submitted", "draft", "existing", "wrong_id", "wrong_receipt", "wrong_assignment", "multi", "missing_file", "too_large", "only_files", "delayed_receipt", "slow_upload_area", "collapsed_editor"])
 def test_eeclass_modal(scenario, tmp_path):
     asyncio.run(_modal_scenario(scenario, tmp_path))
 
@@ -165,7 +165,7 @@ def test_eeclass_modal(scenario, tmp_path):
 async def _modal_scenario(scenario, tmp_path):
     answer = '第一行 <b>測試</b>\n第二行 & 內容'
     files = []
-    if scenario in ("multi", "missing_file", "too_large", "only_files", "delayed_receipt"):
+    if scenario in ("multi", "missing_file", "too_large", "only_files", "delayed_receipt", "slow_upload_area", "collapsed_editor"):
         files = [tmp_path / "one.pdf", tmp_path / "two.txt"]
         for path in files:
             path.write_bytes(b"test")
@@ -173,6 +173,10 @@ async def _modal_scenario(scenario, tmp_path):
             files[1].write_bytes(bytes(1025))
         if scenario in ("only_files", "delayed_receipt"):
             answer = ""
+    # 打開上傳視窗後，學校的上傳區要過幾毫秒才會啟用
+    enable_ms = 800 if scenario == "slow_upload_area" else 0
+    # eeclass 的編輯視窗一開始高度是 0，過一陣子才撐開，這時用座標點會點到外層頁面
+    frame_style = "border:0;height:0" if scenario == "collapsed_editor" else ""
     sends = []
     reads = []
     report_url = "https://eeclass.nthu.edu.tw/homework/report/987/?view=personal"
@@ -184,7 +188,7 @@ async def _modal_scenario(scenario, tmp_path):
             html = f"""<main id="page-main">
                 <a class="btn-primary" href="####" data-url="{editor_url}" data-toggle="modal"
                    data-target="#lgIframeModalId" onclick="event.preventDefault();document.querySelector('iframe').src=this.dataset.url">交作業</a>
-                <div id="lgIframeModalId"><iframe class="fs-modal-iframe"></iframe></div></main>"""
+                <div id="lgIframeModalId"><iframe class="fs-modal-iframe" style="{frame_style}"></iframe></div></main>"""
             if sends:
                 assert request.method == "GET"
                 reads.append(request.url)
@@ -196,14 +200,19 @@ async def _modal_scenario(scenario, tmp_path):
               <input name="title" value="Homework" required>
               <iframe class="rte-editable" srcdoc="<body contenteditable=true>{initial}</body>"></iframe>
               <textarea hidden name="content">{initial}</textarea>
-              <button type="button" onclick="document.querySelector('section').hidden=false">上傳檔案</button>
+              <button type="button" onclick="document.querySelector('section').hidden=false
+                setTimeout(() => document.querySelector('.fs-uploadArea').classList.remove('blueimp-fileupload-disabled'), {enable_ms})">上傳檔案</button>
               <section id="media-edit-form_content_uploadModal" hidden>單檔限制: 1 KB
-                <input type="file" name="files[]" multiple onchange="for(const file of this.files) {{
+                <div id="media-edit-form_content_uploadModal-area" class="fs-uploadArea blueimp-fileupload-disabled">
+                <input type="file" name="files[]" multiple onchange="
+                  // eeclass silently ignores files chosen before its upload area is enabled.
+                  if (this.parentElement.classList.contains('blueimp-fileupload-disabled')) return
+                  for(const file of this.files) {{
                   const row = document.createElement('li')
                   row.innerHTML = '&lt;div class=text&gt;&lt;a&gt;&lt;/a&gt;&lt;/div&gt;'
                   row.querySelector('a').textContent = file.name
                   document.querySelector('ul').append(row)
-                }}">
+                }}"></div>
                 <button class="close-btn" type="button" onclick="this.parentElement.hidden=true">關閉</button>
               </section>
               <ul id="media-edit-form_collapse_filelist"></ul>
@@ -241,7 +250,7 @@ async def _modal_scenario(scenario, tmp_path):
             await page.goto(EECLASS)
             if scenario == "draft":
                 assert await _eeclass(page, EECLASS, files, answer) == "draft"
-            elif scenario in ("submitted", "multi", "only_files", "delayed_receipt"):
+            elif scenario in ("submitted", "multi", "only_files", "delayed_receipt", "slow_upload_area", "collapsed_editor"):
                 assert await _eeclass(page, EECLASS, files, answer) == "submitted"
             else:
                 with pytest.raises(SubmissionError):
