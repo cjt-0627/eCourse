@@ -9,14 +9,13 @@
           <div class="mk-window">
             <div class="mk-head">{{ t('課程設定') }} · {{ t('離散數學') }}</div>
             <div class="mk-sources">
-              <div class="mk-source s-elearn"><b>eLearn</b><small>{{ t('已選擇') }}</small></div>
-              <div class="mk-source s-eeclass"><b>eeclass</b><small>{{ t('已選擇') }}</small></div>
+              <b>eLearn</b><b class="mk-selected">✓ eeclass</b>
+              <b>{{ t('不使用線上平台') }}</b>
             </div>
-            <i class="mk-cursor c-source"></i>
           </div>
         </div>
         <h2>{{ t('先到「課程」選好每門課的來源') }}</h2>
-        <p>{{ t('第一次同步會把 eLearn 與 eeclass 的課程全部抓下來。點左側「課程」進入標有「待設定」的課程，選擇要用 eLearn、eeclass，或選「無」表示不使用線上平台。') }}</p>
+        <p>{{ t('在「課程」把「待設定」的課程拖到 eLearn、eeclass 或「不使用線上平台」。也可以直接點選課程卡片上的選項。') }}</p>
       </section>
 
       <section class="tour-slide" data-title="{{ t('課程：教材、作業測驗、成績與公告') }}">
@@ -36,21 +35,33 @@
         <p>{{ t('點進任一門課，就能在同一個頁面切換查看教材、作業與測驗、成績及公告，不用再到各平台一層層找。') }}</p>
       </section>
 
-      {% if not demo %}
-      <section class="tour-slide" data-title="{{ t('開啟校方網站') }}">
+      <section class="tour-slide" data-title="{{ t('在課程裡預覽教材') }}">
         <div class="tour-stage" aria-hidden="true">
-          <div class="mk-window mk-open">
-            <div class="mk-head">{{ t('平台狀態') }}</div>
-            <div class="mk-row"><span>eeclass</span><button class="mk-btn" tabindex="-1" type="button">{{ t('前往原平台') }}</button></div>
-            <div class="mk-browser"><small>eeclass.nthu.edu.tw</small><strong>{{ t('開啟校方網站') }}</strong></div>
-            <i class="mk-cursor c-open"></i>
+          <div class="mk-window mk-example">
+            <div class="mk-head">{{ t('教材') }}</div>
+            <div class="mk-row"><span>{{ t('第 1 週講義.pdf') }}</span><b class="mk-btn">{{ t('預覽') }}</b></div>
+            <div class="mk-reader">
+              <div class="mk-pages"><i></i><i></i></div>
+              <div><strong>EmbedPDF</strong><small>{{ t('切換至一般 PDF') }}</small></div>
+            </div>
           </div>
         </div>
-        <h2>{{ t('開啟校方網站') }}</h2>
-        <p>{{ t('點選「前往原平台」會在新分頁開啟 eLearn 或 eeclass。如果瀏覽器尚未登入該平台，請依校方提示登入。') }}</p>
+        <h2>{{ t('在課程裡預覽教材') }}</h2>
+        <p>{{ t('到「教材」點選檔名旁的「預覽」。PDF 預設用 EmbedPDF 開啟，可連續捲動閱讀。想用熟悉的閱讀器，點「切換至一般 PDF」即可。') }}</p>
       </section>
 
-      {% endif %}
+      <section class="tour-slide" data-title="{{ t('繳交作業') }}">
+        <div class="tour-stage" aria-hidden="true">
+          <div class="mk-window mk-example">
+            <div class="mk-head">{{ t('作業三') }} · {{ t('繳交作業') }}</div>
+            <div class="mk-field"><span>{{ t('作業內容') }}</span><i class="mk-lines"></i></div>
+            <div class="mk-row"><span>report.pdf</span><b class="mk-btn">{{ t('確認並繳交') }}</b></div>
+          </div>
+        </div>
+        <h2>{{ t('繳交作業') }}</h2>
+        <p>{{ t('從「作業與測驗」開啟作業。看到「繳交作業」時，可填寫文字、附上一個檔案（最大 25 MB），或兩者一起交。點「確認並繳交」，核對內容後送出，等候校方確認。') }}</p>
+      </section>
+
       <section class="tour-slide" data-title="{{ t('待辦：所有作業與考試一覽') }}">
         <div class="tour-stage" aria-hidden="true">
           <div class="mk-window">
