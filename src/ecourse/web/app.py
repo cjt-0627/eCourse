@@ -411,7 +411,7 @@ def create_app(settings=None) -> FastAPI:
             if (not writes.allow(auth[0].id)
                     or (path.endswith(("/sync", "/retry", "/connect")) and not syncs.allow(auth[0].id))
                     or (path.endswith("/preview") and not previews.allow(auth[0].id))
-                    or (path.endswith(("/materials/download", "/submission")) and not downloads.allow(auth[0].id))):
+                    or (path.endswith(("/materials/download", "/submission", "/submission-rules")) and not downloads.allow(auth[0].id))):
                 raise HTTPException(429, "rate_limited")
         return auth
 
@@ -662,6 +662,14 @@ def create_app(settings=None) -> FastAPI:
 
     @app.get("/api/v1/items/{item_id}")
     def item(item_id: str, request: Request, user=Depends(owner)): return _data(request, service.get_item(user.id, item_id))
+
+    @app.post("/api/v1/items/{item_id}/submission-rules")
+    async def submission_rules(item_id: str, request: Request, auth=Depends(require_write)):
+        try:
+            result = await app.state.submissions.send(auth[0].id, item_id, request, rules_only=True)
+        except SubmissionError as exc:
+            return _error(request, 409, "submission_rules_unavailable", str(exc), retryable=exc.retryable)
+        return _data(request, result)
 
     @app.post("/api/v1/items/{item_id}/submission")
     async def submit_assignment(item_id: str, request: Request, auth=Depends(require_write)):

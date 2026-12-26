@@ -9,7 +9,7 @@
 {$DEMO_DOMAIN} {
     @submission path /api/v1/items/*/submission
     request_body @submission {
-        max_size 26345472
+        max_size 100000000
     }
     @other not path /api/v1/items/*/submission
     request_body @other {

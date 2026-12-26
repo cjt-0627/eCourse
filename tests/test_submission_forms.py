@@ -35,7 +35,9 @@ def _elearn_initial(extra):
         <div class="file-picker" hidden>
           <input type="file" name="file">
           <button type="button" class="fp-upload-btn"
-            onclick="document.querySelector('#name').textContent=document.querySelector('[type=file]').files[0].name;
+            onclick="const name=document.createElement('span');
+                     name.textContent=document.querySelector('[type=file]').files[0].name;
+                     document.querySelector('#name').append(name);
                      this.parentNode.hidden=true">上傳</button>
         </div>
         <button name="submitbutton">儲存</button>
@@ -55,6 +57,8 @@ async def _exercise_form(platform, scenario):
     elearn = platform == "elearn"
     text = "測試文字" if scenario in {"text", "both", "changed"} else ""
     file = None if scenario == "text" else FILE
+    if scenario in ("multi", "missing"):
+        file = [FILE, {**FILE, "name": "second.pdf"}]
     url = ELEARN if elearn else EECLASS
     sends, rechecks, unexpected = [], [], []
 
@@ -100,6 +104,8 @@ async def _exercise_form(platform, scenario):
                         </a></div>
                       </div>
                     </main>"""
+                if scenario == "multi":
+                    html = html.replace("作業.pdf</a>", "second.pdf</a><a>作業.pdf</a>")
                 if not file:
                     html = html.replace("fileuploadsubmission", "empty").replace("fs-filelist", "empty")
         else:
@@ -121,12 +127,12 @@ async def _exercise_form(platform, scenario):
             page.set_default_timeout(3000)
             await page.goto(url)
             submit = _elearn if elearn else _eeclass
-            if scenario in {"unsupported", "existing", "mismatch", "changed"}:
+            if scenario in {"unsupported", "existing", "mismatch", "changed", "missing"}:
                 with pytest.raises(SubmissionError) as error:
                     await submit(page, url, file, text)
-                assert str(error.value) == (UNCERTAIN if scenario in {"mismatch", "changed"} else UNSUPPORTED)
+                assert str(error.value) == (UNCERTAIN if scenario in {"mismatch", "changed", "missing"} else UNSUPPORTED)
             else:
-                assert await submit(page, url, file, text) == ("submitted" if text else scenario)
+                assert await submit(page, url, file, text) == ("submitted" if text or scenario == "multi" else scenario)
             assert not unexpected
             if scenario in {"unsupported", "existing"}:
                 assert not sends and not rechecks
@@ -141,7 +147,7 @@ async def _exercise_form(platform, scenario):
 
 
 @pytest.mark.parametrize(("platform", "scenario"), [
-    ("elearn", "text"), ("elearn", "both"), ("elearn", "changed"),
+    ("elearn", "multi"), ("elearn", "missing"), ("elearn", "text"), ("elearn", "both"), ("elearn", "changed"),
     ("eeclass", "text"), ("eeclass", "both"), ("eeclass", "changed"),
     ("elearn", "existing"), ("eeclass", "existing"),
     ("elearn", "submitted"), ("elearn", "draft"), ("elearn", "unsupported"), ("elearn", "mismatch"),
@@ -151,13 +157,22 @@ def test_submission_form(platform, scenario):
     asyncio.run(_exercise_form(platform, scenario))
 
 
-@pytest.mark.parametrize("scenario", ["submitted", "existing", "wrong_id", "wrong_receipt", "wrong_assignment"])
-def test_eeclass_text_modal(scenario):
-    asyncio.run(_modal_scenario(scenario))
+@pytest.mark.parametrize("scenario", ["submitted", "existing", "wrong_id", "wrong_receipt", "wrong_assignment", "multi", "missing_file", "too_large", "only_files"])
+def test_eeclass_modal(scenario, tmp_path):
+    asyncio.run(_modal_scenario(scenario, tmp_path))
 
 
-async def _modal_scenario(scenario):
+async def _modal_scenario(scenario, tmp_path):
     answer = '第一行 <b>測試</b>\n第二行 & 內容'
+    files = []
+    if scenario in ("multi", "missing_file", "too_large", "only_files"):
+        files = [tmp_path / "one.pdf", tmp_path / "two.txt"]
+        for path in files:
+            path.write_bytes(b"test")
+        if scenario == "too_large":
+            files[1].write_bytes(bytes(1025))
+        if scenario == "only_files":
+            answer = ""
     sends = []
     report_url = "https://eeclass.nthu.edu.tw/homework/report/987/?view=personal"
     editor_url = "https://eeclass.nthu.edu.tw/homework/editReport/?homeworkId=" + ("999" if scenario == "wrong_id" else "123")
@@ -177,18 +192,31 @@ async def _modal_scenario(scenario):
               <input name="title" value="Homework" required>
               <iframe class="rte-editable" srcdoc="<body contenteditable=true>{initial}</body>"></iframe>
               <textarea hidden name="content">{initial}</textarea>
+              <button type="button" onclick="document.querySelector('section').hidden=false">上傳檔案</button>
+              <section id="media-edit-form_content_uploadModal" hidden>單檔限制: 1 KB
+                <input type="file" name="files[]" multiple onchange="for(const file of this.files) {{
+                  const row = document.createElement('li')
+                  row.innerHTML = '&lt;div class=text&gt;&lt;a&gt;&lt;/a&gt;&lt;/div&gt;'
+                  row.querySelector('a').textContent = file.name
+                  document.querySelector('ul').append(row)
+                }}">
+                <button class="close-btn" type="button" onclick="this.parentElement.hidden=true">關閉</button>
+              </section>
+              <ul id="media-edit-form_collapse_filelist"></ul>
               <button type="submit">繳交</button><button type="button">暫存</button></form>"""
         elif request.url.endswith("/save") and request.method == "POST":
             from urllib.parse import parse_qs
-            sends.append(parse_qs(request.post_data)["content"][0])
+            sends.append(parse_qs(request.post_data, keep_blank_values=True)["content"][0])
             html = "<script>parent.document.querySelector('#lgIframeModalId').hidden=true</script>"
         elif request.url == report_url:
             receipt = "其他答案" if scenario == "wrong_receipt" else sends[0]
+            returned = files[:1] if scenario == "missing_file" else files
+            links = "".join(f'<a>{path.name}</a>' for path in reversed(returned))
             assignment = "444" if scenario == "wrong_assignment" else "123"
             html = f"""<main id="page-main"><a href="/course/homework/{assignment}">作業</a>
               <div class="alert">此作業已繳交</div><div class="fs-media-content">
                 <div class="app-homework_report-xbox_doc"><div class="fs-block-body">{receipt}</div></div>
-              </div></main>"""
+              </div><div class="attachment">{links}</div></main>"""
         else:
             return await route.abort()
         await route.fulfill(content_type="text/html; charset=utf-8", body=html)
@@ -200,13 +228,15 @@ async def _modal_scenario(scenario):
             await page.route("**/*", route_handler)
             page.set_default_timeout(3500)
             await page.goto(EECLASS)
-            if scenario == "submitted":
-                assert await _eeclass(page, EECLASS, None, answer) == "submitted"
+            if scenario in ("submitted", "multi", "only_files"):
+                assert await _eeclass(page, EECLASS, files, answer) == "submitted"
             else:
                 with pytest.raises(SubmissionError):
-                    await _eeclass(page, EECLASS, None, answer)
-            if scenario in ("existing", "wrong_id"):
+                    await _eeclass(page, EECLASS, files, answer)
+            if scenario in ("existing", "wrong_id", "too_large"):
                 assert not sends
+            elif not answer:
+                assert sends == [""]
             else:
                 assert len(sends) == 1 and "&lt;b&gt;" in sends[0] and "第二行" in sends[0]
         finally:

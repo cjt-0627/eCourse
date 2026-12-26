@@ -3,11 +3,17 @@
 {% if data.get('can_submit') %}
 <form id="assignment-upload" data-item="{{ data.id }}" data-title="{{ data.title }}" data-course="{{ data.course_name or '' }}" data-platform="{{ data.platform }}">
   <h3>{{ t('繳交作業') }} · {{ data.platform }}</h3>
+  {% if data.platform == 'elearn' %}
+  <button id="assignment-rules" type="button" class="secondary">{{ t('查看繳交規定') }}</button>
+  <div role="status" id="assignment-requirements"></div>
+  {% else %}
   <p class="fine">{{ t('可填寫文字、附上檔案，或兩者一起繳交。請依老師的要求填寫。') }}</p>
+  {% endif %}
   <label for="assignment-text">{{ t('作業內容') }} <span id="answer-length">0 / 20,000</span></label>
   <textarea id="assignment-text" rows="7" maxlength="20000"></textarea>
-  <label for="assignment-file">{{ t('附件（限一個檔案，最大 25 MB）') }}</label>
-  <input type="file" id="assignment-file">
+  <label for="assignment-file">{{ t('附件（可多選，數量、大小與格式依作業規定）') }}</label>
+  <input type="file" id="assignment-file" multiple data-total="{{ 95 if demo else 300 }}">
+  <ul id="assignment-files"></ul>
   <small role="status" aria-live="polite"></small>
   <button type="submit">{{ t('確認並繳交') }}</button>
 </form>
