@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ecourse.school_limit import protect_context
 import asyncio
 from dataclasses import dataclass, field
 import mimetypes
@@ -604,6 +605,7 @@ class MaterialDownloadManager:
             raise EeclassSessionExpired
         try:
             context = await browser.new_context(storage_state=state, service_workers="block", accept_downloads=False)
+            await protect_context(context)
             try:
                 return await rendered_eeclass_links(context, material.source_url, preview=preview)
             finally:

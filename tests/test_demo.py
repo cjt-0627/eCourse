@@ -126,3 +126,24 @@ def test_real_passkey_registration_and_login(site, tmp_path):
         page.wait_for_url(ADMIN + "/admin")
         assert page.get_by_text("登出 operator").is_visible()
         browser.close()
+
+
+def test_demo_ip_and_site_budgets_keep_health_available(site, monkeypatch):
+    from ecourse.web.app import SlidingLimiter
+    # Use small windows to exercise the real middleware without a load test.
+    original = SlidingLimiter.allow
+    def small(self, key):
+        if self.seconds == 60:
+            self.limit = 3 if key == "all" else 2
+        return original(self, key)
+    monkeypatch.setattr(SlidingLimiter, "allow", small)
+    client = TestClient(site, base_url=SITE)
+    def get(ip):
+        return client.get("/login", headers={"X-Demo-IP": ip})
+    assert get("192.0.2.1").status_code == 200
+    assert get("192.0.2.1").status_code == 200
+    assert get("192.0.2.1").status_code == 429
+    assert get("192.0.2.2").status_code == 200
+    limited = get("192.0.2.3")
+    assert limited.status_code == 429 and limited.headers["Retry-After"] == "60"
+    assert client.get("/health/live").status_code == 200

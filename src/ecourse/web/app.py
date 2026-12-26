@@ -4,6 +4,7 @@ import hashlib
 import threading
 import json
 import math
+import os
 import secrets
 import time
 import uuid
@@ -322,8 +323,11 @@ def create_app(settings=None) -> FastAPI:
     app.state.settings, app.state.db, app.state.service = settings, db, service
     app.state.course_catalog = CourseCatalog(Path(settings.data_dir) / "nthu_course_catalog.json")
     app.state.login_limiter = SlidingLimiter(8, 300)
+    enforce_limits = settings.demo or bool(os.getenv("ECOURSE_SCHOOL_BUDGET"))
     ip_logins = SlidingLimiter(60, 300) if settings.demo else app.state.login_limiter
     requests = SlidingLimiter(600, 60)
+    site_requests = SlidingLimiter(3000, 60)
+    previews = SlidingLimiter(24, 60)
     global_logins = SlidingLimiter(90, 300)
     writes = SlidingLimiter(90, 60)
     syncs = SlidingLimiter(3, 60)
@@ -357,7 +361,9 @@ def create_app(settings=None) -> FastAPI:
         request.state.ip = request.headers.get("x-demo-ip", peer) if settings.demo else peer
         if host not in allowed:
             response = _error(request, 400, "invalid_host", "此 Host 不在允許清單中。")
-        elif settings.demo and request.url.path not in {"/health/live", "/health/ready"} and not requests.allow(request.state.ip):
+        elif enforce_limits and request.url.path not in {"/health/live", "/health/ready"} and (
+            not requests.allow(request.state.ip) or not site_requests.allow("all")
+        ):
             response = limited(request, 60)
         elif settings.demo and request.url.path.rstrip("/") in {
             "/api/v1/credentials", "/api/v1/settings/credentials", "/api/v1/setup"
@@ -400,10 +406,11 @@ def create_app(settings=None) -> FastAPI:
             raise HTTPException(403, "csrf_failed")
         if request.headers.get("origin") != _origin(settings):
             raise HTTPException(403, "origin_failed")
-        if settings.demo:
+        if enforce_limits:
             path = request.url.path.rstrip("/")
             if (not writes.allow(auth[0].id)
                     or (path.endswith(("/sync", "/retry", "/connect")) and not syncs.allow(auth[0].id))
+                    or (path.endswith("/preview") and not previews.allow(auth[0].id))
                     or (path.endswith(("/materials/download", "/submission")) and not downloads.allow(auth[0].id))):
                 raise HTTPException(429, "rate_limited")
         return auth
@@ -458,7 +465,7 @@ def create_app(settings=None) -> FastAPI:
             return _error(request, 403, "csrf_failed", "安全驗證已失效，請重新整理後再試。")
         if (not ip_logins.allow(f"ip:{request.state.ip}")
                 or not app.state.login_limiter.allow(f"account:{body.login_name.strip().casefold()}")
-                or (settings.demo and not global_logins.allow("all"))):
+                or (enforce_limits and not global_logins.allow("all"))):
             return limited(request, 300)
         device_label = request.headers.get("user-agent", "瀏覽器")[:120]
         found = authenticate_school_credential(settings, body.login_name, body.password)

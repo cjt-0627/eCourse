@@ -7,6 +7,7 @@ x-ecourse-environment: &ecourse-environment
   ECOURSE_DATA_DIR: /var/lib/ecourse/data
   ECOURSE_SECRET_DIR: /var/lib/ecourse/secrets
   ECOURSE_RUNTIME_DIR: /run/ecourse
+  ECOURSE_SCHOOL_BUDGET: /school-budget/requests.sqlite3
   ECOURSE_CHROMIUM_SANDBOX: "false"
   ECOURSE_ALLOW_INSECURE_HTTP: ${ECOURSE_ALLOW_INSECURE_HTTP:-false}
 
@@ -28,6 +29,7 @@ x-ecourse-service: &ecourse-service
   volumes:
     - ./data/secrets:/var/lib/ecourse/secrets
     - ecourse-runtime:/run/ecourse
+    - ${ECOURSE_RATE_DIR:-./data/school-budget}:/school-budget
   depends_on:
     postgres:
       condition: service_healthy
