@@ -445,3 +445,28 @@ def test_elearn_attachment_requirements():
         page.locator("#assignment-files button").first.click()
         assert submit.is_enabled()
         browser.close()
+
+
+def test_submission_errors_show_cause_in_english():
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.set_content("""<body data-locale="en"><form id="assignment-upload" data-item="test">
+            <input type="file"><textarea>Answer</textarea><span id="answer-length"></span>
+            <button type="submit">Send</button><small></small></form></body>""")
+        page.add_script_tag(path=WEB / "static/submission.js")
+        page.evaluate("""() => {
+            window.confirm = () => true
+            window.fetch = async () => new Response(JSON.stringify({
+                message: "請重新連接校方平台並更新課程。", retryable:true
+            }), {status:409, headers:{"X-Submission-Ref":"abc123"}})
+        }""")
+        page.locator("button").click()
+        page.wait_for_function("document.querySelector('small').textContent.includes('abc123')", timeout=3000)
+        assert "請重新連接" in page.locator("small").inner_text()
+        assert page.locator("button").is_enabled()
+        page.evaluate("window.fetch = async () => new Response('gateway timeout', {status:504})")
+        page.locator("button").click()
+        page.wait_for_function("document.querySelector('small').textContent.includes('504')", timeout=3000)
+        assert page.locator("button").is_disabled()
+        browser.close()

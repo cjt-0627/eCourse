@@ -147,6 +147,12 @@ def test_assignment_status_comes_from_the_report_page_over_http():
     assert updated.remote_status_text == "尚未批改"
     assert updated.grade_weight == 20
 
+    # A draft can have the very same pending-grading label as a submitted report.
+    report = report.replace("此作業已繳交", "作業編輯中，尚未繳交")
+    result = asyncio.run(adapter(handler).fetch_item_detail(state(), ref))
+    assert result.records[0].remote_status == "draft"
+    assert result.records[0].remote_status_text == "草稿，尚未正式繳交"
+
 
 BULLETIN_LIST = """
 <html><body class="body-course"><div id="fs-content">

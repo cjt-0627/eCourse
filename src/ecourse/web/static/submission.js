@@ -8,6 +8,24 @@ function bindSubmission() {
   const en = document.body.dataset.locale === "en";
   const unknown = en ? "Submission unconfirmed. Check the original platform before trying again." : "尚未確認繳交成功。請先前往原平台核對，避免重複送出。";
 
+  function failureMessage(response, body) {
+    const code = response.status;
+    const reason = {
+      401: en ? "Sign in to eCourse again." : "請重新登入 eCourse。",
+      403: en ? "Request blocked. Refresh the page and check your session." : "請求被拒絕，請重新整理並檢查登入狀態。",
+      413: en ? "Upload too large. Reduce the attachment size." : "上傳超過限制，請縮小附件。",
+      429: en ? "Too many requests. Please wait before trying again." : "請求過於頻繁，請稍候再試。"
+    }[code];
+    const retryable = code === 409 && body.retryable === true;
+    const ref = response.headers?.get("X-Submission-Ref");
+    const detail = body.message && !(en && reason) ? body.message : reason;
+    const prefix = en && retryable ? "Not submitted. " : "";
+    const fallback = code === 200
+      ? (en ? "Receipt mismatch. " : "回執不符。") + unknown
+      : unknown;
+    return prefix + (detail || fallback) + " (HTTP " + code + (ref ? " · " + ref : "") + ")";
+  }
+
   const answer = form.querySelector("textarea");
   const count = form.querySelector("#answer-length");
   const list = form.querySelector("#assignment-files");
@@ -125,14 +143,14 @@ function bindSubmission() {
         method: "POST", body: data,
         headers: {"X-CSRF-Token": document.body.dataset.csrf, "X-Confirm-Submission": "yes"}
       });
-      const body = await response.json();
+      const body = (await response.json().catch(() => null)) || {};
       if (!response.ok || JSON.stringify(body.data?.filenames) !== JSON.stringify(names) || !["submitted", "draft"].includes(body.data?.status)) {
         status.classList.add("error");
-        if (response.status === 409 && body.retryable === true) {
+        if ((response.status === 409 || response.status === 429) && body.retryable === true) {
           if (check) check.disabled = false;
           answer.readOnly = input.disabled = button.disabled = false;
         }
-        status.textContent = (!en && body.message) || unknown;
+        status.textContent = failureMessage(response, body);
         return;
       }
       const draft = body.data.status === "draft";
@@ -144,7 +162,7 @@ function bindSubmission() {
       location.reload();
     } catch {
       status.classList.add("error");
-      status.textContent = unknown;
+      status.textContent = (en ? "Connection interrupted. " : "連線中斷。") + unknown;
     }
   });
 }

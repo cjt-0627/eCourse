@@ -19,6 +19,7 @@ from .nthu_sso import NthuSsoMixin, SSO_HOST
 from .shared_context import SharedHttpPool
 
 _MAIN_SELECTOR = "#fs-content, #page-main, main, #content, .page-content, [role='main']"
+REPORT_DRAFT = re.compile(r"作業編輯中[，,]\s*尚未繳交")
 _COURSE_REGION_SELECTOR = "[data-role*='course'], .course-list, #course-list, [class*='courseList']"
 _ROUTES = {
     "assignment": "homeworkList",
@@ -296,6 +297,7 @@ class EeclassAdapter(NthuSsoMixin):
             if main is None:
                 raise NeedsBrowser
             report_text = None
+            draft = False
             if item_ref.kind == "assignment":
                 link = soup.select_one("a[href*='/homework/report/']")
                 href = link.get("href") if link else None
@@ -304,7 +306,9 @@ class EeclassAdapter(NthuSsoMixin):
                     report_main = BeautifulSoup(report_html, "html.parser").select_one(_MAIN_SELECTOR)
                     if report_main is not None:
                         report_text = html_to_text(report_main)
-            return _assignment_detail(item_ref, html_to_text(main), report_text)
+                        draft = any(REPORT_DRAFT.search(a.get_text(" ", strip=True))
+                                    for a in report_main.select(".app-homework_report-xbox_alert .alert"))
+            return _assignment_detail(item_ref, html_to_text(main), report_text, draft=draft)
         except SessionExpired:
             return FetchResult((), (), False, ("session_expired",))
         except UpstreamTimeout:
@@ -488,6 +492,7 @@ class EeclassAdapter(NthuSsoMixin):
                 )
             main_text = "\n".join((await main.inner_text()).splitlines())
             report_text = None
+            draft = False
             if item_ref.kind == "assignment":
                 report = page.locator("a[href*='/homework/report/']").first
                 if await report.count():
@@ -497,7 +502,8 @@ class EeclassAdapter(NthuSsoMixin):
                         report_main = page.locator("#fs-content, #page-main, main, #content, .page-content, [role='main']").first
                         if await report_main.count():
                             report_text = "\n".join((await report_main.inner_text()).splitlines())
-            return _assignment_detail(item_ref, main_text, report_text)
+                            draft = bool(await report_main.locator(".app-homework_report-xbox_alert .alert", has_text=REPORT_DRAFT).count())
+            return _assignment_detail(item_ref, main_text, report_text, draft=draft)
         except PlaywrightTimeoutError:
             return FetchResult((), (), False, ("upstream_timeout",))
         except ValueError:
@@ -524,13 +530,15 @@ async def _has_official_sso_login_link(page: Page) -> bool:
     return False
 
 
-def _assignment_detail(item_ref: CourseItem, main_text: str, report_text: str | None) -> FetchResult:
+def _assignment_detail(item_ref: CourseItem, main_text: str, report_text: str | None, *, draft: bool = False) -> FetchResult:
     """Personal status, due date and grade from a homework/exam page (and its report page)."""
     due_text = _labeled_value(main_text, ("繳交期限", "截止時間", "截止日期", "Due date", "End time"))
     body = main_text if report_text is None else report_text
     due = parse_nthu_date(due_text)
     status_text = _labeled_value(body, ("繳交狀態", "提交狀態", "作答狀態", "狀態", "Submission status", "Status"))
     status = _personal_status(status_text, item_ref.kind)
+    if draft:
+        status, status_text = "draft", "草稿，尚未正式繳交"
     # The report page's generic "狀態" row is the grading state, so the
     # explicit submitted banner must win when it did not decide.
     if status == "unknown" and "此作業已繳交" in body:
