@@ -103,17 +103,27 @@ def _files(file):
     return file if isinstance(file, list) else [file] if file else []
 
 
+async def _press(button):
+    # eeclass 的編輯視窗剛載入時高度是 0，過一陣子才撐開。
+    # 用座標點會點到外層頁面，而且不會報錯，所以直接觸發按鈕本身的點擊。
+    await button.dispatch_event("click")
+
+
 async def _upload_eeclass(form, files):
-    _stage.set("上傳 eeclass 附件")
+    _stage.set("開啟 eeclass 上傳視窗")
     links = form.locator("#media-edit-form_collapse_filelist li .text a")
     button = form.get_by_role("button", name="上傳檔案", exact=True)
     if await button.count() != 1 or await links.count():
         raise SubmissionError(UNSUPPORTED)
-    await button.click()
+    await _press(button)
     modal = form.locator("#media-edit-form_content_uploadModal")
     picker = modal.locator('input[type=file][name="files[]"]:enabled')
     await modal.wait_for()
     await picker.wait_for(state="attached")
+    # 視窗打開後，eeclass 會先抓一次附件清單，抓完才啟用上傳區。
+    # 啟用前選的檔案會被它直接忽略，不會有任何錯誤，所以一定要等到啟用。
+    ready_area = modal.locator(".fs-uploadArea:not(.blueimp-fileupload-disabled)")
+    await ready_area.wait_for(state="attached")
     if len(files) > 1 and not await picker.evaluate("el => el.multiple"):
         raise SubmissionError("這份作業只接受單一附件，尚未送出。")
     limit = re.search(r"單檔限制[：:]\s*([0-9.]+)\s*(KB|MB|GB)", await modal.inner_text(), re.I)
@@ -123,9 +133,11 @@ async def _upload_eeclass(form, files):
             raise SubmissionError(f"eeclass {limit[0]}，請縮小附件，尚未送出。")
     if await links.count():
         raise SubmissionError(UNSUPPORTED)
+    _stage.set("上傳 eeclass 附件")
     await picker.set_input_files(files)
     await links.nth(len(files) - 1).wait_for(state="attached", timeout=90000)
-    await modal.locator(".close-btn").click()
+    _stage.set("關閉 eeclass 上傳視窗")
+    await _press(modal.locator(".close-btn"))
     await modal.wait_for(state="hidden")
     if sorted(name.strip() for name in await links.all_text_contents()) != sorted(f.name for f in files):
         raise SubmissionError("校方附件清單與所選檔案不符，尚未送出。")
@@ -267,6 +279,9 @@ async def _eeclass_modal(page, url, entry, file, text):
     await form.wait_for()
     if not _is_report_editor(await form.evaluate("el => el.ownerDocument.URL"), url):
         raise SubmissionError(UNSUPPORTED)
+    # 按鈕的動作由 eeclass 的 JavaScript 綁定，等編輯頁載入完成後再操作
+    editor_frame = await (await frame.element_handle()).content_frame()
+    await editor_frame.wait_for_load_state("load")
     title = form.locator('input[name="title"]')
     field = form.locator('textarea[name="content"]')
     editor = form.locator("iframe.rte-editable").content_frame.locator("body")
@@ -296,7 +311,7 @@ async def _eeclass_modal(page, url, entry, file, text):
             or not _is_report_editor(await form.evaluate("el => el.ownerDocument.URL"), url)):
         raise SubmissionError("校方表單尚未通過檢查，尚未送出。請到原平台確認。")
     _stage.set("送出作業")
-    await submit.click()
+    await _press(submit)
     _stage.set("核對校方回執")
     # The editor may stay open even after eeclass has saved the report.
     # Never navigate the submitting tab away from an in-flight POST.
