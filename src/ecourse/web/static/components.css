@@ -165,6 +165,10 @@ body:has(#material-preview[open]) { overflow: hidden; }
 #assignment-upload textarea:focus { outline: 2px solid var(--focus); }
 #assignment-upload input { width: 100%; min-width: 0; padding: 1.2rem .8rem; border: 1px dashed var(--green); cursor: pointer; }
 #assignment-upload button { justify-self: start; }
+#assignment-files:empty { display: none; }
+#assignment-files { margin: 0; padding: 0; min-width: 0; }
+#assignment-files li { display: flex; justify-content: space-between; align-items: center; gap: .75rem; padding: .4rem 0; overflow-wrap: anywhere; }
+#assignment-files button { flex: none; padding: .3rem .65rem; }
 #assignment-upload small { overflow-wrap: anywhere; }
 #assignment-upload small:empty { display: none; }
 #assignment-upload small.error { color: var(--error); }

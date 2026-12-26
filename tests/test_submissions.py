@@ -47,8 +47,8 @@ def upload(backend, monkeypatch):
 def test_file_receipt(upload, monkeypatch, result):
     client, db, item_id, headers = upload
     calls = []
-    async def submit(platform, url, state, remote_id, name, content, sandbox, text):
-        calls.append((platform, name, content))
+    async def submit(platform, url, state, remote_id, files, sandbox, text):
+        calls.append((platform, files[0].name, files[0].read_bytes()))
         return result
     monkeypatch.setattr(submissions, "submit_file", submit)
     assert 'id="assignment-upload"' in client.get(f"/items/{item_id}").text
@@ -88,8 +88,8 @@ def test_submission_parts(upload, monkeypatch, text, attachment):
     client, _, item_id, headers = upload
     calls = []
 
-    async def submit(platform, url, state, remote_id, name, content, sandbox, answer):
-        calls.append((name, content, answer))
+    async def submit(platform, url, state, remote_id, files, sandbox, answer):
+        calls.append((files[0].name if files else "", files[0].read_bytes() if files else b"", answer))
         return "submitted"
 
     monkeypatch.setattr(submissions, "submit_file", submit)
@@ -132,3 +132,61 @@ def test_eeclass_grading_is_separate_from_submission(upload):
     assert "繳交狀態</strong><span>已繳交" in html
     assert "評分狀態</strong><span>尚未批改" in html
     assert 'id="assignment-upload"' not in html
+
+
+def test_eeclass_multiple_attachments(upload, monkeypatch):
+    client, db, item_id, headers = upload
+    with db.session() as session:
+        item = session.get(m.LearningItem, item_id)
+        source = session.get(m.CourseSource, item.source_course_id)
+        session.get(m.PlatformConnection, source.connection_id).platform = "eeclass"
+        item.source_url = "https://eeclass.nthu.edu.tw/course/homework/42"
+    assert 'id="assignment-file" multiple' in client.get(f"/items/{item_id}").text
+    calls = []
+
+    async def submit(platform, url, state, remote_id, files, sandbox, text):
+        calls.append((files, [f.read_bytes() for f in files], text))
+        return "submitted"
+
+    monkeypatch.setattr(submissions, "submit_file", submit)
+    url = f"/api/v1/items/{item_id}/submission"
+    headers.pop("X-File-Name")
+    parts = [("file", ("附件.pdf", b"one")), ("file", ("code.py", b"two"))]
+    for invalid in [parts[:1] * 2, parts + [("file", ("empty", b""))]]:
+        assert client.post(url, files=invalid, headers=headers).status_code == 409
+    assert not calls
+    result = client.post(url, files=parts, data={"text": "說明"}, headers=headers)
+    assert result.json()["data"]["filenames"] == ["附件.pdf", "code.py"]
+    assert calls[0][1:] == ([b"one", b"two"], "說明")
+    assert not any(f.exists() for f in calls[0][0])
+
+
+def test_elearn_rules_are_read_only(upload, monkeypatch):
+    client, db, item_id, headers = upload
+    calls = []
+
+    async def inspect(platform, url, state, remote_id, files, sandbox, *, rules_only):
+        calls.append((platform, files, rules_only))
+        return {"files": True, "maxfiles": 20, "maxbytes": 20971520, "text": False}
+
+    monkeypatch.setattr(submissions, "submit_file", inspect)
+    url = f"/api/v1/items/{item_id}/submission-rules"
+    assert client.post(url).status_code == 403
+    headers.pop("X-Confirm-Submission")
+    assert client.post(url, headers=headers).json()["data"]["maxfiles"] == 20
+    assert calls == [("elearn", [], True)]
+    with db.session() as session:
+        assert session.get(m.LearningItem, item_id).remote_status == "not_submitted"
+
+
+def test_elearn_validates_all_files_before_upload(tmp_path):
+    paths = [tmp_path / "one.PDF", tmp_path / "two.pdf"]
+    for path in paths:
+        path.write_bytes(b"test")
+    rules = dict(text=False, files=True, maxfiles=2, maxbytes=4, areamaxbytes=8, extensions=[".pdf"])
+    submissions._check_elearn(rules, paths, "")
+    for override in [dict(maxfiles=1), dict(maxbytes=3), dict(areamaxbytes=7), dict(extensions=[".zip"])]:
+        with pytest.raises(submissions.SubmissionError):
+            submissions._check_elearn(rules | override, paths, "")
+    with pytest.raises(submissions.SubmissionError):
+        submissions._check_elearn(rules, paths, "text")

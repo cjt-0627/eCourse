@@ -298,7 +298,7 @@ def test_theme_persistence_and_same_tab_navigation():
         assert school.value.evaluate("window.opener === null && document.referrer === ''")
         school.value.close()
         assert page.url == "http://localhost/items/demo"
-        button = page.locator("#assignment-upload button")
+        button = page.locator("#assignment-upload button[type=submit]")
         assert button.is_disabled()
         answer = page.locator("#assignment-text")
         answer.fill("   ")
@@ -381,4 +381,67 @@ def test_demo_brand_and_login_copy():
                     return edge
                 }""")
                 assert 8 <= margin <= 12
+        browser.close()
+
+
+def test_eeclass_attachment_list():
+    templates = Environment(loader=FileSystemLoader(WEB / "templates"), autoescape=True)
+    templates.filters.update(taipei=str, exp_progress=lambda percent, done: 0)
+    html = templates.get_template("detail.html").render(
+        user={"id": 1, "login_name": "Student"}, partial=True, t=lambda label: label,
+        data={"id": "demo", "platform": "eeclass", "title": "HW", "can_submit": True},
+    )
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.set_content(html)
+        page.add_script_tag(path=WEB / "static/submission.js")
+        page.evaluate("""() => {
+            window.confirm = () => true
+            window.fetch = async (url, options) => {
+                window.sent = options.body.getAll("file").map(file => file.name)
+                return {ok:false, status:409, json:async () => ({retryable:true})}
+            }
+        }""")
+        picker = page.locator("#assignment-file")
+        submit = page.locator("#assignment-upload button[type=submit]")
+        files = [{"name": name, "mimeType": "text/plain", "buffer": b"test"} for name in ("a.txt", "b.txt")]
+        picker.set_input_files(files)
+        picker.set_input_files(files[0])
+        assert submit.is_disabled()
+        page.locator("#assignment-files button").first.click()
+        assert submit.is_enabled()
+        submit.click()
+        assert page.evaluate("window.sent") == ["b.txt", "a.txt"]
+        browser.close()
+
+
+def test_elearn_attachment_requirements():
+    templates = Environment(loader=FileSystemLoader(WEB / "templates"), autoescape=True)
+    templates.filters.update(taipei=str, exp_progress=lambda percent, done: 0)
+    html = templates.get_template("detail.html").render(
+        user={"id": 1, "login_name": "Student"}, partial=True, t=lambda label: label,
+        data={"id": "demo", "platform": "elearn", "title": "HW", "can_submit": True},
+    )
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.set_content(html)
+        page.add_script_tag(path=WEB / "static/submission.js")
+        page.evaluate("""() => {
+            window.fetch = async url => ({ok:true, json:async () => ({data:{
+                files:true, text:false, maxfiles:2, maxbytes:20971520, extensions:[".pdf"]
+            }})})
+        }""")
+        page.locator("#assignment-rules").click()
+        assert page.locator("#assignment-text").is_hidden()
+        assert "20 MB" in page.locator("#assignment-requirements").inner_text()
+        picker = page.locator("#assignment-file")
+        submit = page.locator("#assignment-upload button[type=submit]")
+        files = [{"name": name, "mimeType": "application/pdf", "buffer": b"test"}
+                 for name in ("a.pdf", "b.pdf", "c.pdf")]
+        picker.set_input_files(files)
+        assert submit.is_disabled()
+        page.locator("#assignment-files button").first.click()
+        assert submit.is_enabled()
         browser.close()

@@ -4,7 +4,10 @@ from __future__ import annotations
 from ecourse.school_limit import protect_context
 import asyncio
 import logging
-import mimetypes
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import shutil
 from contextvars import ContextVar
 import re
 from datetime import UTC, datetime
@@ -92,41 +95,141 @@ async def _verify_answer(container, selector, text):
             raise SubmissionError(UNCERTAIN)
 
 
-async def _elearn(page, url, file, text=""):
+def _filename(file):
+    return file.name if isinstance(file, Path) else file["name"]
+
+
+def _files(file):
+    return file if isinstance(file, list) else [file] if file else []
+
+
+async def _upload_eeclass(form, files):
+    _stage.set("上傳 eeclass 附件")
+    links = form.locator("#media-edit-form_collapse_filelist li .text a")
+    button = form.get_by_role("button", name="上傳檔案", exact=True)
+    if await button.count() != 1 or await links.count():
+        raise SubmissionError(UNSUPPORTED)
+    await button.click()
+    modal = form.locator("#media-edit-form_content_uploadModal")
+    picker = modal.locator('input[type=file][name="files[]"]:enabled')
+    await modal.wait_for()
+    await picker.wait_for(state="attached")
+    if len(files) > 1 and not await picker.evaluate("el => el.multiple"):
+        raise SubmissionError("這份作業只接受單一附件，尚未送出。")
+    limit = re.search(r"單檔限制[：:]\s*([0-9.]+)\s*(KB|MB|GB)", await modal.inner_text(), re.I)
+    if limit:
+        size = float(limit[1]) * 1024 ** {"KB": 1, "MB": 2, "GB": 3}[limit[2].upper()]
+        if any(file.stat().st_size > size for file in files):
+            raise SubmissionError(f"eeclass {limit[0]}，請縮小附件，尚未送出。")
+    if await links.count():
+        raise SubmissionError(UNSUPPORTED)
+    await picker.set_input_files(files)
+    await links.nth(len(files) - 1).wait_for(state="attached", timeout=90000)
+    await modal.locator(".close-btn").click()
+    await modal.wait_for(state="hidden")
+    if sorted(name.strip() for name in await links.all_text_contents()) != sorted(f.name for f in files):
+        raise SubmissionError("校方附件清單與所選檔案不符，尚未送出。")
+
+
+ELEARN_ANSWER = 'textarea[name="onlinetext_editor[text]"]'
+ELEARN_FILES = 'input[name="files_filemanager"]'
+
+
+async def _elearn_rules(form):
+    rules = {"text": bool(await form.locator(ELEARN_ANSWER).count()),
+             "files": bool(await form.locator(ELEARN_FILES).count())}
+    if not rules["files"]:
+        return rules
+    # A page may contain several Moodle editors. Match the assignment draft ID.
+    item = await form.locator(ELEARN_FILES).input_value()
+    scripts = await form.evaluate("""el => [...el.ownerDocument.scripts]
+        .map(s => s.textContent).filter(s => s.includes('M.form_filemanager.init'))""")
+    for script in scripts:
+        for match in re.finditer(r"M\.form_filemanager\.init\(\s*Y\s*,\s*", script):
+            config, _ = json.JSONDecoder().raw_decode(script[match.end():])
+            if str(config.get("itemid")) != item:
+                continue
+            for key in ("maxfiles", "maxbytes", "areamaxbytes"):
+                rules[key] = max(0, int(config.get(key) or 0))
+            types = config.get("accepted_types") or []
+            if isinstance(types, list) and all(isinstance(t, str) and t.startswith(".") for t in types):
+                rules["extensions"] = types
+            return rules
+    if scripts:
+        raise SubmissionError("無法確認 eLearn 附件限制，尚未送出。")
+    return rules
+
+
+def _check_elearn(rules, files, text):
+    if text and not rules["text"]:
+        raise SubmissionError("此作業不接受線上文字，請以附件繳交。")
+    if files and not rules["files"]:
+        raise SubmissionError("此作業不接受附件，請填寫線上文字。")
+    count, size, total = (rules.get(key, 0) for key in ("maxfiles", "maxbytes", "areamaxbytes"))
+    if count and len(files) > count:
+        raise SubmissionError(f"此作業最多可附 {count} 個檔案，尚未送出。")
+    sizes = [f.stat().st_size if isinstance(f, Path) else len(f["buffer"]) for f in files]
+    if size and any(n > size for n in sizes):
+        raise SubmissionError(f"此作業單檔上限為 {size / 1048576:g} MB，尚未送出。")
+    if total and sum(sizes) > total:
+        raise SubmissionError(f"此作業附件合計上限為 {total / 1048576:g} MB，尚未送出。")
+    extensions = tuple(t.lower() for t in rules.get("extensions", []))
+    if extensions and any(not _filename(f).lower().endswith(extensions) for f in files):
+        raise SubmissionError("此作業接受的檔案格式為 " + "、".join(extensions) + "，尚未送出。")
+
+
+async def _open_elearn(page, url):
     _stage.set("讀取繳交狀態")
     summary = page.locator(".submissionstatustable")
     status = summary.locator("tr").filter(has=page.locator("th", has_text=re.compile(r"^\s*(繳交狀態|Submission status)\s*$")))
-    if not re.fullmatch(r"目前尚無任何作業繳交|尚未繳交|No submissions have been made yet|No attempt", (await status.locator("td").inner_text()).strip(), re.I):
+    value = (await status.locator("td").inner_text()).strip()
+    if "不需要您在網上繳交" in value or "does not require you to submit" in value.lower():
+        raise SubmissionError("這份作業不需要線上繳交。", retryable=False)
+    if not re.fullmatch(r"目前尚無任何作業繳交|尚未繳交|No submissions have been made yet|No attempt", value, re.I):
         raise SubmissionError(UNSUPPORTED)
     _stage.set("開啟作業表單")
     await page.locator("#region-main .singlebutton").get_by_role(
         "button", name=re.compile(r"^(繳交作業|新增繳交|Add submission)$", re.I)
     ).click()
-    answer = 'textarea[name="onlinetext_editor[text]"]'
-    form = page.locator("form").filter(has=page.locator(answer if text else 'input[name="files_filemanager"]'))
+    form = page.locator("form").filter(has=page.locator(ELEARN_ANSWER + ", " + ELEARN_FILES))
     await form.wait_for()
-    manager = form.locator(".filemanager")
     edit = urlsplit(page.url)
     expected = parse_qs(urlsplit(url).query)["id"]
     if edit.path != "/mod/assign/view.php" or parse_qs(edit.query).get("id") != expected:
         raise SubmissionError(UNSUPPORTED)
+    if await form.locator(ELEARN_FILES).count():
+        await form.locator(".filemanager:not(.fm-loading)").first.wait_for()
     if await form.locator('input[type=checkbox]:not(:checked), .fp-file:not(.fp-folder):visible, textarea[required]:not([name="onlinetext_editor[text]"])').count():
         raise SubmissionError(UNSUPPORTED)
+    return form, await _elearn_rules(form)
+
+
+async def _elearn(page, url, file, text=""):
+    form, rules = await _open_elearn(page, url)
+    files = _files(file)
+    _check_elearn(rules, files, text)
     if text:
-        await _fill_answer(form, answer, text)
-    elif await form.locator(answer + '[required]').count():
+        await _fill_answer(form, ELEARN_ANSWER, text)
+    elif await form.locator(ELEARN_ANSWER + '[required]').count():
         raise SubmissionError("請填寫作業內容。")
-    if file:
-        if not await form.locator('input[name="files_filemanager"]').count():
-            raise SubmissionError("此表單無法接收附件，尚未繳交。")
-        _stage.set("上傳附件")
-        await manager.locator(".fp-btn-add").click()
+    manager = form.locator(".filemanager")
+    for index, attachment in enumerate(files, 1):
+        _stage.set(f"上傳附件 {index}/{len(files)}")
+        add = manager.locator(".fp-btn-add")
+        link = add.locator("a")
+        await (link if await link.count() else add).click()
         picker = page.locator(".file-picker:visible")
+        await picker.wait_for()
         if not await picker.locator('input[type=file]').count():
             await picker.get_by_text(re.compile(r"^(上傳檔案|上傳一個檔案|Upload a file)$", re.I)).click()
-        await picker.locator('input[type=file]').set_input_files(file)
+        await picker.locator('input[type=file]').set_input_files(attachment)
         await picker.locator(".fp-upload-btn").click()
-        await manager.get_by_text(file["name"], exact=True).first.wait_for()
+        await picker.wait_for(state="hidden", timeout=60000)
+        await manager.get_by_text(_filename(attachment), exact=True).first.wait_for()
+    for attachment in files:
+        if not await manager.get_by_text(_filename(attachment), exact=True).first.is_visible():
+            raise SubmissionError("eLearn 附件清單不完整，尚未送出。")
+    summary = page.locator(".submissionstatustable")
     _stage.set("送出作業")
     await form.locator('[name="submitbutton"]').click()
     _stage.set("核對校方回執")
@@ -135,7 +238,7 @@ async def _elearn(page, url, file, text=""):
     await summary.wait_for()
     names = await summary.locator(".fileuploadsubmission a").all_text_contents()
     await _verify_answer(summary, ".onlinetextsubmission .no-overflow, .onlinetextsubmission, .onlinetextsubmissionfull", text)
-    if page.url != url or [s.strip() for s in names] != ([file["name"]] if file else []):
+    if page.url != url or sorted(s.strip() for s in names) != sorted(_filename(f) for f in files):
         raise SubmissionError(UNCERTAIN)
     if await summary.locator("td.submissionstatussubmitted").count():
         return "submitted"
@@ -154,9 +257,7 @@ def _is_report_editor(target, url):
 async def _eeclass_modal(page, url, entry, file, text):
     # The first submission opens the school's editor. A report link is only
     # available on the assignment page after the submission has been saved.
-    if file:
-        raise SubmissionError("此作業使用 eeclass 專用附件上傳器，請到原平台繳交。尚未送出。")
-    if not text or not _is_report_editor(await entry.get_attribute("data-url") or "", url):
+    if (not file and not text) or not _is_report_editor(await entry.get_attribute("data-url") or "", url):
         raise SubmissionError(UNSUPPORTED)
     _stage.set("開啟 eeclass 編輯視窗")
     await entry.click()
@@ -172,22 +273,25 @@ async def _eeclass_modal(page, url, entry, file, text):
     await editor.wait_for(state="attached")
     if (not (await title.input_value()).strip() or (await field.input_value()).strip()
             or (await editor.inner_text()).strip() or await editor.locator("img,video,audio,iframe").count()
-            or await form.locator('input[type=checkbox]:not(:checked), input[type=file][required], .fs-filelist a, [data-role="file"]:visible').count()):
+            or await form.locator('input[type=checkbox]:not(:checked), #media-edit-form_collapse_filelist li, .fs-filelist a, [data-role="file"]:visible').count()):
         raise SubmissionError(UNSUPPORTED)
-    _stage.set("填寫 eeclass 作業內容")
-    await editor.fill(text)
-    await editor.blur()
-    if (await editor.inner_text()).split() != text.split():
-        raise SubmissionError("文字編輯器未完整接收內容，尚未送出。")
-    # Synchronize the editor's own escaped markup, never interpolate raw user HTML.
-    await field.evaluate("""(el, html) => {
-        el.value = html
-        el.dispatchEvent(new Event('input', {bubbles:true}))
-        el.dispatchEvent(new Event('change', {bubbles:true}))
-    }""", await editor.inner_html())
+    if text:
+        _stage.set("填寫 eeclass 作業內容")
+        await editor.fill(text)
+        await editor.blur()
+        if (await editor.inner_text()).split() != text.split():
+            raise SubmissionError("文字編輯器未完整接收內容，尚未送出。")
+        # Synchronize the editor's own escaped markup, never interpolate raw user HTML.
+        await field.evaluate("""(el, html) => {
+            el.value = html
+            el.dispatchEvent(new Event('input', {bubbles:true}))
+            el.dispatchEvent(new Event('change', {bubbles:true}))
+        }""", await editor.inner_html())
+    if file:
+        await _upload_eeclass(form, _files(file))
     submit = form.get_by_role("button", name="繳交", exact=True)
     if (await submit.count() != 1 or await submit.get_attribute("type") != "submit"
-            or not await submit.is_enabled() or not (await field.input_value()).strip()
+            or not await submit.is_enabled() or (text and not (await field.input_value()).strip())
             or not await form.evaluate("el => el.checkValidity()")
             or not _is_report_editor(await form.evaluate("el => el.ownerDocument.URL"), url)):
         raise SubmissionError("校方表單尚未通過檢查，尚未送出。請到原平台確認。")
@@ -249,7 +353,7 @@ async def _eeclass(page, url, file, text=""):
         await _fill_answer(form, answer, text)
     attachment = form.locator("input[type=file]")
     if file:
-        if await attachment.count() != 1:
+        if await attachment.count() != 1 or (len(_files(file)) > 1 and not await attachment.evaluate("el => el.multiple")):
             raise SubmissionError("此表單無法接收附件，尚未繳交。")
         _stage.set("上傳附件")
         await attachment.set_input_files(file)
@@ -282,12 +386,12 @@ async def _verify_eeclass(page, main, report, file, text):
         names = await main.locator('[data-role="file"]:visible .filename[title], .attachment a:visible').evaluate_all(
             "els => els.map(e => e.title || e.textContent.trim())")
     await _verify_answer(main, ".app-homework_report-xbox_doc .fs-block-body, .fs-media-content", text)
-    if not _report_path(report) or _report_path(page.url) != _report_path(report) or names != ([file["name"]] if file else []):
+    if not _report_path(report) or _report_path(page.url) != _report_path(report) or sorted(names) != sorted(_filename(f) for f in _files(file)):
         raise SubmissionError(UNCERTAIN)
     return "submitted"
 
 
-async def submit_file(platform, url, state, remote_id, name, content, sandbox, text=""):
+async def submit_file(platform, url, state, remote_id, files, sandbox, text="", *, rules_only=False):
     origin = "https://" + PLATFORM_HOST[platform]
 
     async def official_only(route):
@@ -305,6 +409,7 @@ async def submit_file(platform, url, state, remote_id, name, content, sandbox, t
             await context.route("**/*", official_only)
             page = await context.new_page()
             page.set_default_timeout(12000)
+            page.set_default_navigation_timeout(45000)
             adapter = (ElearnAdapter if platform == "elearn" else EeclassAdapter)(browser)
             _stage.set("確認平台登入")
             verified = await adapter._verify_page(page)
@@ -314,8 +419,12 @@ async def submit_file(platform, url, state, remote_id, name, content, sandbox, t
             await page.goto(url, wait_until="domcontentloaded")
             if page.url.rstrip("/") != url.rstrip("/"):
                 raise SubmissionError(UNSUPPORTED)
-            file = {"name": name, "mimeType": mimetypes.guess_type(name)[0] or "application/octet-stream", "buffer": content} if name else None
-            return await (_elearn if platform == "elearn" else _eeclass)(page, url, file, text)
+            if rules_only:
+                _, rules = await _open_elearn(page, url)
+                return rules
+            if platform == "elearn":
+                return await _elearn(page, url, files, text)
+            return await _eeclass(page, url, files, text)
         finally:
             await browser.close()
 
@@ -325,13 +434,17 @@ class Submissions:
         self.db, self.load_state, self.sandbox = db, load_state, sandbox
         self.active = set()
 
-    async def send(self, owner_id, item_id, request):
+    async def send(self, owner_id, item_id, request, *, rules_only=False):
         name = unquote(request.headers.get("x-file-name", ""))
         multipart = request.headers.get("content-type", "").split(";")[0].lower() == "multipart/form-data"
-        if request.headers.get("x-confirm-submission") != "yes" or (not multipart and not valid_name(name)):
+        if not rules_only and (request.headers.get("x-confirm-submission") != "yes" or (not multipart and not valid_name(name))):
             raise SubmissionError("請確認作業與檔名。")
         if owner_id in self.active:
             raise SubmissionError("已有作業正在繳交，請稍候。")
+        with TemporaryDirectory(prefix="ecourse-upload-") as directory:
+            return await self._send(owner_id, item_id, request, name, multipart, Path(directory), rules_only)
+
+    async def _send(self, owner_id, item_id, request, name, multipart, directory, rules_only):
         self.active.add(owner_id)
         token = _stage.set("讀取作業資料")
         platform = "unknown"
@@ -357,36 +470,58 @@ class Submissions:
                 cid, generation, remote_id = connection.id, connection.generation, connection.remote_account_id
                 if connection.auth_state != "connected":
                     raise SubmissionError("請重新連接校方平台並更新課程。")
+            _stage.set("讀取平台連線")
+            state = self.load_state(cid, platform, owner_id)
+            if not state:
+                raise SubmissionError("請重新連接校方平台並更新課程。")
+            if rules_only:
+                if platform != "elearn":
+                    raise SubmissionError(UNSUPPORTED)
+                async with asyncio.timeout(100):
+                    return await submit_file(platform, url, state, remote_id, [], self.sandbox, rules_only=True)
             text = ""
+            files = []
+            budget = (95 if request.app.state.settings.demo else 300) * 1024 * 1024
             if multipart:
-                async with request.form(max_files=1, max_fields=1, max_part_size=100000) as fields:
+                if int(request.headers.get("content-length", 0)) > budget + 131072:
+                    raise SubmissionError("附件總大小超過上限，尚未送出。")
+                async with request.form(max_fields=1, max_part_size=100000) as fields:
                     text = fields.get("text", "")
-                    upload = fields.get("file")
-                    if set(fields) - {"file", "text"} or not isinstance(text, str) or isinstance(upload, str):
+                    uploads = fields.getlist("file")
+                    if set(fields) - {"file", "text"} or not isinstance(text, str) or any(isinstance(u, str) for u in uploads):
                         raise SubmissionError(UNSUPPORTED)
                     text = text.replace("\r\n", "\n").replace("\r", "\n")
                     if not text.strip():
                         text = ""
                     if len(text) > 20000 or "\x00" in text:
                         raise SubmissionError("請檢查作業文字，最多 20,000 字。")
-                    name = upload.filename if upload else ""
-                    content = await upload.read(MAX_BYTES + 1) if upload else b""
-                    if upload and (not valid_name(name or "") or not content or len(content) > MAX_BYTES):
-                        raise SubmissionError("請選擇有效的非空白檔案，最大 25 MB。")
+                    for upload in uploads:
+                        name = upload.filename or ""
+                        if not valid_name(name) or name != name.strip() or not upload.size:
+                            raise SubmissionError("請檢查檔名，附件不可為空白。")
+                        budget -= upload.size
+                        if budget < 0:
+                            raise SubmissionError("附件總大小超過上限，尚未送出。")
+                        path = directory / name
+                        if path in files:
+                            raise SubmissionError("附件檔名重複，請先重新命名。")
+                        with path.open("xb") as target:
+                            await asyncio.to_thread(shutil.copyfileobj, upload.file, target)
+                        files.append(path)
             else:
                 content = bytearray()
                 async for chunk in request.stream():
                     if len(content) + len(chunk) > MAX_BYTES:
                         raise SubmissionError("檔案大小上限為 25 MB。")
                     content.extend(chunk)
-            if not content and not text:
+                if content:
+                    path = directory / name
+                    await asyncio.to_thread(path.write_bytes, content)
+                    files.append(path)
+            if not files and not text:
                 raise SubmissionError("請填寫作業內容或選擇附件。")
-            _stage.set("讀取平台連線")
-            state = self.load_state(cid, platform, owner_id)
-            if not state:
-                raise SubmissionError("請重新連接校方平台並更新課程。")
-            async with asyncio.timeout(100):
-                result = await submit_file(platform, url, state, remote_id, name, bytes(content), self.sandbox, text)
+            async with asyncio.timeout(180 if files else 100):
+                result = await submit_file(platform, url, state, remote_id, files, self.sandbox, text)
             _stage.set("更新繳交紀錄")
             if result not in {"submitted", "draft"}:
                 raise SubmissionError(UNCERTAIN)
@@ -399,7 +534,7 @@ class Submissions:
                     item.remote_status = result
                     item.remote_status_text = "已繳交" if result == "submitted" else "草稿，尚未正式繳交"
                     item.status_checked_at = datetime.now(UTC)
-            return {"status": result, "filename": name}
+            return {"status": result, "filename": files[0].name if files else "", "filenames": [f.name for f in files]}
         except Exception as exc:
             stage = _stage.get()
             # Never log browser errors, URLs, identifiers, filenames or assignment text.
