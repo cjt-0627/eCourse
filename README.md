@@ -1,24 +1,90 @@
 # eCourse 自架課務整合
 
-本機課務整合網站：手動事件、課程來源選擇、站內提醒與背景同步。已使用授權帳號測試兩個校方平台的登入、課程與主要內容讀取，以及程式重開後恢復登入狀態。**手機主動通知尚未完成；公告內文是否完整、登入過期後能否自動恢復，以及長期同步是否漏資料，仍需持續確認。** 詳細進度見下方「尚未完成的範圍與目前進度」。
+eCourse 將清華大學的 eeclass 和 eLearn 整合到同一個網站，方便查看課程、待辦和成績，預覽教材與繳交作業。你可以用 Docker 在自己的電腦上執行，預設只有這台電腦能連線。
 
-## 啟動（Docker + PostgreSQL，主要方式）
+## 在自己的電腦上執行（localhost）
 
-日常使用以 Docker Compose 執行：PostgreSQL 保存資料，Web 與 Worker 為兩個獨立容器，網站只發布到宿主機 `127.0.0.1:8765`。
+先安裝並啟動 [Docker Desktop](https://www.docker.com/products/docker-desktop/)。Linux 也可以使用 Docker Engine 搭配 Docker Compose。準備好清大校務帳號，**不用下載整份原始碼，也不用另外安裝 Python、PostgreSQL 或瀏覽器擴充功能**。
 
-```sh
-docker compose --env-file .env.docker up -d
+### 1. 下載設定檔
+
+第一次安裝時，開啟終端機，選擇下列一種方式建立空資料夾並下載兩個檔案。已有安裝資料的人請直接跳到「日常使用」，避免覆寫原本的 `.env`。
+
+**macOS、Linux 或 Windows WSL（Bash / Zsh）**
+
+```bash
+mkdir ecourse-local && cd ecourse-local
+base=https://raw.githubusercontent.com/cjt-0627/eCourse/main
+curl -fsSL "$base/compose.yaml" -o compose.yaml
+curl -fsSL "$base/.env.example" -o .env
 ```
 
-啟動後手動在瀏覽器開啟 **http://localhost:8765**，以校務帳密登入。首次安裝、資料庫遷移、備份與還原請見下方「Docker Compose（PostgreSQL）」。容器不會自動開啟瀏覽器。
+<details>
+<summary>Windows PowerShell</summary>
 
-**不要同時使用 Docker 與下方的本機模式**，兩者都使用 8765 連接埠，且資料庫互相獨立。
+```powershell
+New-Item -ItemType Directory -Name ecourse-local -ErrorAction Stop
+Set-Location ecourse-local
+$base = "https://raw.githubusercontent.com/cjt-0627/eCourse/main"
+Invoke-WebRequest -Uri "$base/compose.yaml" -OutFile "compose.yaml"
+Invoke-WebRequest -Uri "$base/.env.example" -OutFile ".env"
+```
+
+</details>
+
+### 2. 設定資料庫密碼
+
+用文字編輯器開啟 `ecourse-local` 裡的 `.env`，找到下面這一行。
+
+```dotenv
+POSTGRES_PASSWORD=replace-with-a-long-random-hex-password
+```
+
+把等號右邊全部換成**至少 32 個字元的隨機英文字母與數字**，其他設定保持原樣。可用密碼管理器產生，或在有 OpenSSL 的終端機執行 `openssl rand -hex 32`，複製輸出作為密碼。
+
+這組密碼只供本機資料庫使用，**請勿填入校務密碼**。儲存時保留檔名 `.env`，不要加上 `.txt`。若找不到隱藏檔，可在終端機執行 `nano .env`，或在 Windows 執行 `notepad .env`。
+
+### 3. 啟動 eCourse
+
+在剛才的 `ecourse-local` 資料夾執行以下指令。第一次下載映像檔可能需要幾分鐘。
+
+```sh
+docker compose pull
+docker compose up -d
+docker compose ps
+```
+
+### 4. 開啟網站並登入
+
+1. 容器啟動後等約 10–30 秒，在同一台電腦開啟 **[http://localhost:8765](http://localhost:8765)**。
+2. 第一次使用請按「開始設定」，完成初始化後再用清大校務帳號登入。若已看到登入畫面，直接登入即可。
+3. 等待首次同步完成，到「課程」確認每門課使用 eeclass、eLearn 或不使用線上平台。
+
+### 日常使用
+
+之後開啟終端機時，先回到存放 `compose.yaml` 和 `.env` 的資料夾，再執行對應指令。
+
+| 想做的事 | 指令 |
+| --- | --- |
+| 停止網站和背景同步 | `docker compose down` |
+| 再次啟動 | `docker compose up -d` |
+| 查看服務狀態 | `docker compose ps -a` |
+| 更新版本 | 先執行 `docker compose pull`，再執行 `docker compose up -d` |
+
+**請保留 `.env` 和整個 `data/` 資料夾。** 停止容器後，資料庫仍在 `data/postgres/`，加密金鑰在 `data/secrets/`。備份或搬家前請先停止服務，一起備份這些檔案，勿公開或提交到 Git。重新啟動時沿用原本的資料庫密碼。
+
+### 打不開 localhost 時
+
+- **找不到設定檔**　確認終端機位於 `ecourse-local` 裡，且 `compose.yaml` 和 `.env` 在同一層。執行 `docker compose config -q` 檢查設定。
+- **連不到 Docker**　確認 Docker Desktop 已啟動，執行 `docker compose version` 檢查 Compose 是否可用。
+- **網站尚未就緒**　執行 `docker compose ps -a`。若 `postgres`、`web` 或 `worker` 仍在啟動，稍等後重新整理。`migrate` 是一次性工作，顯示 `Exited (0)` 屬於正常情況。若仍無法開啟，執行 `docker compose logs --tail=50 postgres migrate web worker` 查看原因。
+- **8765 已被占用**　先停止其他使用這個連接埠的服務，或將 `.env` 中的 `ECOURSE_PORT` 改為 `18765`，同時把 `ECOURSE_BASE_URL` 改為 `http://localhost:18765`。重新執行 `docker compose up -d`，再開啟 [http://localhost:18765](http://localhost:18765)。
 
 ## 本機模式（開發與測試，SQLite）
 
 本機模式不需要 Docker，資料存於 SQLite（`.data/ecourse.sqlite3`），主要供開發與自動測試使用，不再是日常使用的資料來源。
 
-目前已安裝 Python 3.12 虛擬環境、套件與 Playwright Chromium。在 Finder 雙擊 `start.command`，或在專案目錄執行：
+以下步驟只適用於已下載原始碼並完成「手動安裝與分開執行」的開發者。若已使用 Docker，請先執行 `docker compose down`，避免占用相同的連接埠。在 macOS Finder 雙擊 `start.command`，或在專案目錄執行以下指令。
 
 ```sh
 ./start.command
@@ -38,7 +104,7 @@ eCourse 不需要安裝瀏覽器擴充功能，舊版擴充功能可直接移除
 
 在「課程 → 教材」點「預覽」，可以在站內翻閱單一 PDF 或查看 PNG、JPEG、GIF、WebP 圖片，並用左右方向鍵切換教材。多檔教材、外部連結和串流影片請下載或前往原平台。若伺服器已安裝 LibreOffice，可在啟動前設定環境變數 `ECOURSE_SOFFICE_PATH` 為 `soffice` 執行檔的絕對路徑，啟用 Word 和 PowerPoint 轉 PDF 預覽。預設關閉轉檔。
 
-「作業與測驗 → 作業詳情」提供實驗性的首次繳交功能。每份作業都有文字欄（上限 20,000 字）與附件欄，至少填寫一項。核對課程、平台、作業、文字和檔名，按確認才會嘗試送到校方。上限為 25 MB，仍需符合老師設定。送出後會重新讀取校方頁面，比對文字、檔名與繳交狀態。顯示草稿、無法確認、需要聲明或修改既有作業時，請先前往原平台核對並完成繳交。兩個平台都只用離線模擬表單驗證過，尚未以真實課程驗收。
+在「作業與測驗」開啟作業詳情，可依校方規定填寫文字、附上多個檔案，或兩者一起繳交。按「確認並繳交」後，核對課程、平台、作業內容和檔名再送出。若畫面顯示草稿或無法確認繳交結果，請先到原平台核對，避免重複送出。需要收回或修改作業時，也請到原平台操作。
 
 若提示連接埠被占用，請先關閉舊啟動視窗（Ctrl+C）；另一個資料目錄的測試預覽不會被自動取代。Brave 未安裝時會顯示網址供手動開啟。
 
@@ -59,7 +125,7 @@ eCourse 不需要安裝瀏覽器擴充功能，舊版擴充功能可直接移除
 
 ## 在手機安全開啟
 
-注意：`mobile.command` 目前啟動的是本機 SQLite 模式，不會讀取 Docker 裡 PostgreSQL 的資料，也尚未支援 Docker 模式。要用它請先停止 Docker 容器（`docker compose --env-file .env.docker stop web worker`），且會看到另一個獨立資料庫。
+注意：`mobile.command` 目前啟動的是本機 SQLite 模式，不會讀取 Docker 裡 PostgreSQL 的資料，也尚未支援 Docker 模式。要用它請先停止 Docker 容器（`docker compose stop web worker`），且會看到另一個獨立資料庫。
 
 不需要購買網域，也不要將 `8765` 對外做 port forwarding。手機模式使用 Tailscale Serve：eCourse 後端仍只監聽 `127.0.0.1`，Tailscale 在私人 tailnet 內提供 HTTPS，未加入同一個 tailnet 的裝置無法連線。
 
@@ -92,19 +158,6 @@ uv run ecourse start --browser brave
 
 網站認證與校方認證是獨立的。登出網站不會停止 worker；解除平台連接會使舊登入工作失效。
 
-## Docker Compose（PostgreSQL）
-
-容器部署使用 PostgreSQL，Web 與 Worker 分開執行，並且只將網站發布到宿主機 `127.0.0.1:8765`。預設使用 GitHub Container Registry 的 multi-arch image（x86_64 與 ARM64）。將 `compose.yaml` 與 `.env.example` 複製到任意空目錄，再把範本命名為 `.env` 並設定強密碼：
-
-```sh
-cp .env.example .env
-# 編輯 .env，至少替換 POSTGRES_PASSWORD
-docker compose pull
-docker compose up -d
-```
-
-首次開啟 `http://localhost:8765` 時，網站會顯示「開始設定」按鈕；它會安全建立加密金鑰、套用資料庫 migration，之後就能以校務帳密登入。資料庫與應用程式密鑰保存在 Docker named volumes；不要使用 `docker compose down -v`，否則資料與密鑰都會被刪除。更新 image 時 Compose 會自動套用 migration。
-
 ## 管理與驗證指令
 
 ```sh
@@ -118,8 +171,6 @@ PLAYWRIGHT_BROWSERS_PATH="$PWD/.cache/ms-playwright" .venv/bin/ecourse doctor --
 管理指令請使用與啟動時相同的 `ECOURSE_DATA_DIR`、`ECOURSE_SECRET_DIR`。未設定時 CLI 預設為 `~/.local/share/ecourse` 與 `~/.local/share/ecourse-secrets`，與 `start.command` 的專案目錄預設不同。
 
 本機模式沒有另一組 eCourse 密碼，也沒有公開註冊或重設密碼 API。既有 P0 `init-vault` 只建立金鑰；完整本機初始化請用 `init`。Production 的管理員 bootstrap 保留終端密碼流程；一旦成功切換為校務帳密登入，就不能重新啟用獨立密碼。
-
-Compose 會自動讀取同目錄的 `.env`；請勿提交這個檔案或其中的真實密碼。資料與金鑰保存在 Docker named volumes；金鑰遺失時不會自動建立新金鑰，備份時也必須保留該 volume。
 
 ## 尚未完成的範圍與目前進度
 
